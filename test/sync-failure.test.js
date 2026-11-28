@@ -145,3 +145,16 @@ test('a caller timeout during renewal does not abort another caller’s shared r
   assert.equal((await second).ok,true);
   assert.equal(calls,1);
 });
+
+test('only a definitive renewal response asks for credentials; retry recovers without login',async()=>{
+  for(const [status,code,prompt] of [[503,'auth_dependency',0],[401,'unclassified',0],[401,'session_rejected',1]]){
+    let recovered=false,active=false,prompts=0;
+    const request=sessionFetch({onAuthenticationRequired:()=>prompts++,fetcher:async url=>{
+      if(url==='/auth/refresh'){if(recovered){active=true;return new Response('{}');}return Response.json({code},{status});}
+      return new Response(null,{status:active?200:401});
+    }});
+    assert.equal((await request('/client/identity')).status,prompt?401:503);
+    assert.equal(prompts,prompt);recovered=true;
+    assert.equal((await request('/client/identity')).status,200);
+  }
+});

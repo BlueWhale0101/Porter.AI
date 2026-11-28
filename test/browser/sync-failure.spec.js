@@ -31,6 +31,8 @@ test('failed sync keeps the Trip, ticket and queued edit after sign-in and recov
   const failed=await diagnostics(page);
   expect(failed.authentication).toMatchObject({operation:'login',state:'succeeded'});
   expect(failed.syncAttempt).toMatchObject({state:'failed',failure:{phase:'artifact_retrieval',category:'artifact',status:404,requestId}});
+  expect(failed.authentication.handoff.stage).toBe('sync_failed');
+  expect(failed.authentication.handoff.intentId).toBe(failed.syncAttempt.intentId);
   expect(failed.lastSuccessfulSync).toBe(initial.lastSuccessfulSync);
   expect(JSON.stringify(failed)).not.toContain('private artifact path');
 
@@ -85,4 +87,26 @@ test('failed sync keeps the Trip, ticket and queued edit after sign-in and recov
   expect(recovered.pendingMutations).toBe(0);
   const saved=await(await request.get('/__test/aggregate')).json();
   expect(saved.knowledge.filter(item=>item.title==='Draft retained across failure')).toHaveLength(1);
+});
+
+test('manual Sync joins the accepted login until verified identity and one successful packet commit',async({page,context,request})=>{
+  const {tripId}=await(await request.post('/__test/reset')).json();
+  await context.addCookies([{name:'browser-regression-access',value:'browser-regression',url:'http://localhost:4178',httpOnly:true}]);
+  await page.goto('/?porter-diagnostics=1#'+tripId);
+  await expect(page.locator('#status')).toHaveText('Sync complete');
+  await page.route('**/auth/login',route=>route.fulfill({json:{ok:true}}));
+  let releaseIdentity,packets=0;
+  await page.route('**/client/identity',async route=>{
+    await new Promise(resolve=>{releaseIdentity=resolve;});await route.continue();
+  });
+  page.on('request',r=>{if(new URL(r.url()).pathname.endsWith('/packet'))packets++;});
+  await page.locator('#account').tap();
+  await page.locator('#sign-in-dialog [name=email]').fill('test@example.invalid');
+  await page.locator('#sign-in-dialog [name=password]').fill('synthetic');
+  await page.locator('#sign-in-dialog button[type=submit]').tap();
+  await expect.poll(()=>Boolean(releaseIdentity)).toBe(true);
+  await page.locator('#refresh').tap();expect(packets).toBe(0);
+  releaseIdentity();
+  await expect.poll(async()=>(await diagnostics(page)).authentication?.handoff?.stage).toBe('sync_completed');
+  expect(packets).toBe(1);
 });

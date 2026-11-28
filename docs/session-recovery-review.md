@@ -1,6 +1,6 @@
 # Increment 3 session-storage decision
 
-**Decision requested.** Keep one opaque random Porter session handle in a Secure, HttpOnly, SameSite=Strict, host-only cookie. Move the provider refresh credential to an encrypted durable session record. This draft opens the review gate before implementation.
+**Approved and implemented on PR #33.** Keep one opaque random Porter session handle in a Secure, HttpOnly, SameSite=Strict, host-only cookie. Move the provider refresh credential to an encrypted durable session record. The implementation and rollout requirements are described below.
 
 ## Findings
 
@@ -12,7 +12,7 @@ The new browser test starts two same-origin windows in one context and a separat
 
 The original incident remains unattributed. The investigation found successful upstream grants near the incident. A later read-only project-wide aggregate for November 27 22:00 through November 28 22:00 UTC counted 23 Auth log entries and 254 edge entries. Those counts cannot identify a Porter device or its renewal outcome. Device diagnostics and correlated Porter/proxy logs remain outstanding. The available project connector does not expose the management Auth configuration. Record the deployed JWT expiry, rotation flag, reuse interval, maximum duration, inactivity timeout and single-session restriction from a sanitized settings export before rollout. The 30-day refresh cookie in Porter source describes browser retention only.
 
-## Proposed implementation and trade-offs
+## Architecture and trade-offs
 
 A browser lock can serialize requests in one storage partition. A short-lived in-process promise keyed by refresh credential can coalesce simultaneous calls but cannot bring a copied cookie up to date after days or a process restart. An independently authenticated session per installation is a lower-infrastructure alternative with a credential-entry step for the new installation. The durable-handle design supports both install-time continuity and independently signed-in sessions.
 
@@ -38,7 +38,7 @@ Allowlist trigger, request and renewal UUIDs, coarse result, retry count, wait/j
 
 ## Implementation and rollout
 
-The approved implementation uses Node's built-in SQLite on the existing single VPS. Use Node 22.13+ with node:sqlite or Node 24. All web workers must use the same local database file and key. The checked-in web service creates a private StateDirectory. Before a separately approved rollout, install the revised unit, provision /etc/porter/session.env with root-only permissions, and run systemd daemon-reload. Supply PORTER_SESSION_KEY as 32 random bytes encoded in base64. Supply PORTER_LEGACY_MIGRATION_UNTIL as a fixed ISO UTC cutoff for the upgrade window. Missing or elapsed cutoff disables legacy exchange. Only the web service needs the session key. Keep the database outside release directories and off network filesystems.
+The approved implementation uses Node's built-in SQLite on the existing single VPS. Use Node 22.13+ with node:sqlite or Node 24. All web workers must use the same local database file and key. The checked-in web service creates a private StateDirectory. Before a separately approved rollout, install the revised unit, provision /etc/porter/session.env with root-only permissions, and run systemd daemon-reload. Supply PORTER_SESSION_KEY as 32 random bytes encoded in base64. Supply PORTER_LEGACY_MIGRATION_UNTIL as a fixed ISO UTC cutoff within 30 days of rollout for the upgrade window. Missing or elapsed cutoff disables legacy exchange. Only the web service needs the session key. Keep the database outside release directories and off network filesystems.
 
 The handle expires after 30 days from issuance. Provider session policy can end it earlier. A definitive refresh rejection erases stored credentials. An uncertain refresh keeps the previous encrypted state available for the next request. SQLite leases last 20 seconds and writes compare the lease owner. Cookie rotation is limited to login, legacy exchange and logout. Separate sign-ins issue separate handles. The encrypted payload includes the access and refresh credentials, bound to the deployment owner and handle digest with AES-256-GCM. Each write uses a fresh nonce.
 

@@ -33,6 +33,7 @@ let calendarMode='week',calendarWeek=null,calendarTrip=null;
 let latestAttempt=null,lastAuthentication=null,lastRequestError=null,swError=null,updates=null,lastEventSaveMs=null;
 let handoff=null,handoffHistory=[],authHistory=[];
 const noteAuthentication=result=>{
+  if((result.operation==='login' && result.state==='succeeded')||result.operation==='logout'){request.reset();launchGeneration++;sessionChannel?.postMessage(result.operation);}
   const entry={...result,at:new Date().toISOString()};
   authHistory=[...authHistory.slice(-15),entry];
   lastAuthentication={...entry,history:authHistory,handoff:handoffHistory.at(-1)??null};
@@ -45,15 +46,25 @@ async function signInSync(release){
   mark('credentials_accepted');
   handoff=Promise.resolve().then(async()=>{
     await release();await knowledgeUI.signedIn();mark('identity_verified');mark('sync_started');
-    if(knowledgeUI.active){if(await syncEvents()!==true){mark('sync_failed');return;}}
-    else if(await launch(undefined,undefined,true,intentId)===false){mark('sync_failed');return;}
-    mark('sync_completed');
+    const knowledgeSession=await knowledgeUI.restoreSession();
+    const network=knowledgeUI.network.forOwner(knowledgeSession.ownerId);
+    const remaining=await replayQueue(store,{...api,identity:network.identity,get:network.get,association:network.association},knowledgeSession);
+    if(knowledgeUI.active)await knowledgeUI.draw();
+    else if(await launch(undefined,undefined,false,intentId)===false){mark('sync_failed');return;}
+    mark(remaining.some(row=>row.state!=='conflict')?'sync_failed':'sync_completed');
   }).catch(error=>{mark(handoffHistory.at(-1)?.stage==='credentials_accepted'?'identity_failed':'sync_failed');throw error;}).finally(()=>{handoff=null;});
   return handoff;
 }
 const request=sessionFetch({
   onAuthentication:noteAuthentication,
   onAuthenticationRequired:()=>{document.querySelector('#account').textContent='Sign in';},
+});
+const sessionChannel=typeof BroadcastChannel==='function'?new BroadcastChannel('porter-auth-change'):null;
+sessionChannel?.addEventListener('message',async event=>{
+  if(!['login','logout'].includes(event.data))return;
+  request.reset();launchGeneration++;
+  await knowledgeUI.disconnected();
+  document.querySelector('#account').textContent=event.data==='logout'?'Sign in':'Account';
 });
 const headers=()=>({});
 const fail=async response=>{if(response.ok)return response;const body=await response.json().catch(()=>({}));lastRequestError={status:response.status,code:response.status===401?'authentication_failed':response.status===404?'not_found':'request_failed',requestId:correlationId(response.headers.get('X-Request-ID'))};const error=new Error(response.status===401?'Sign in to synchronize; your saved data is still available.':body.message??'Porter request failed');error.code=response.status===409?'revision_conflict':response.status===401?'authentication_failed':response.status===400?'invalid_semantic_input':response.status===404?'not_found':'backend_error';throw error;};
@@ -63,7 +74,7 @@ async function syncResponse(url,phase,{signal,attempt}={}){
   if(response.ok)return response;
   const correlation=responseCorrelation(response);
   if(response.headers.has('X-Porter-Auth-Outcome'))throw new SyncFailure(phase,'authentication',response.status===429?'auth_rate_limited':'auth_dependency',correlation);
-  if(response.status===401)throw new SyncFailure(phase,'authentication','authentication_failed',correlation);
+  if(response.status===401)throw new SyncFailure(phase,'authentication','auth_dependency',correlation);
   const isTrip=phase==='trip_retrieval';
   throw new SyncFailure(phase,isTrip?'trip':'artifact',isTrip?'trip_unavailable':'artifact_unavailable',correlation);
 }
@@ -216,7 +227,7 @@ async function capture(kind){try{const point=await requestLocation(navigator.geo
 const participantRows=(people=[])=>people.map(person=>`<label>${esc(person.name??person)}<input data-participant-id="${esc(person.id??newParticipantId())}" value="${esc(person.name??person)}"></label>`).join('');
 const readParticipants=dialog=>normalizeParticipants([...dialog.querySelectorAll('[data-participant-id]')].map(input=>({id:input.dataset.participantId,name:input.value})));
 let libraryGeneration=0;
-async function openLibrary(){knowledgeUI.leave();const generation=++libraryGeneration;if(interactions.active){status.textContent='Finish the current interaction before switching Trips.';return;}launchGeneration++;root.dataset.surface='library';trace?.markFirst('trip_library_visible');const draw=async()=>{const rows=await store.listTripIndex(),lifecycle=['active','upcoming','draft','archived'],rowMarkup=row=>`<article class="event"><button data-trip="${esc(row.id)}"><strong>${esc(row.title)}</strong>${row.id===packet?.trip?.id?'<small>Currently open on this device</small>':''}<small>${esc(row.lifecycle??'draft')} · ${(row.participants??[]).map(p=>esc(p.name??p)).join(', ')}</small><small>${row.usable?'Available offline':'Needs sync'}${row.lastSync?` · synced ${esc(row.lastSync)}`:''}</small></button><button data-trip-edit="${esc(row.id)}">Edit</button></article>`;if(generation!==libraryGeneration||root.dataset.surface!=='library'||interactions.active)return;root.innerHTML=`<section><h1>Trips</h1><button id="knowledge-library">Knowledge Library</button>${rows.length?lifecycle.map(state=>{const group=rows.filter(row=>(row.lifecycle??'draft')===state);return group.length?`<section class="trip-library-group"><h2>${esc(state[0].toUpperCase()+state.slice(1))}</h2>${group.map(rowMarkup).join('')}</section>`:'';}).join(''):systemMarkup('no-active-trip')}<button id="create-trip">Create Trip</button><p id="library-message"></p></section><dialog id="library-dialog"></dialog>`;root.querySelectorAll('[data-trip]').forEach(button=>button.onclick=()=>selectTrip(button.dataset.trip));root.querySelectorAll('[data-trip-edit]').forEach(button=>button.onclick=()=>openTripEdit(button.dataset.tripEdit));root.querySelector('#create-trip').onclick=openCreateTrip;root.querySelector('#knowledge-library').onclick=()=>knowledgeUI.open();};await draw();if(navigator.onLine){api.trips().then(async trips=>{for(const trip of trips)await store.upsertTripIndex(trip);if(!interactions.active&&generation===libraryGeneration)await draw();}).catch(()=>{const message=root.querySelector('#library-message');if(message)message.textContent='Online Trip refresh unavailable; showing local library. Sign in if needed.';});}}
+async function openLibrary(options={}){knowledgeUI.leave();const generation=++libraryGeneration;if(interactions.active){status.textContent='Finish the current interaction before switching Trips.';return;}launchGeneration++;root.dataset.surface='library';trace?.markFirst('trip_library_visible');const draw=async()=>{const rows=await store.listTripIndex(),lifecycle=['active','upcoming','draft','archived'],rowMarkup=row=>`<article class="event"><button data-trip="${esc(row.id)}"><strong>${esc(row.title)}</strong>${row.id===packet?.trip?.id?'<small>Currently open on this device</small>':''}<small>${esc(row.lifecycle??'draft')} · ${(row.participants??[]).map(p=>esc(p.name??p)).join(', ')}</small><small>${row.usable?'Available offline':'Needs sync'}${row.lastSync?` · synced ${esc(row.lastSync)}`:''}</small></button><button data-trip-edit="${esc(row.id)}">Edit</button></article>`;if(generation!==libraryGeneration||root.dataset.surface!=='library'||interactions.active)return;root.innerHTML=`<section><h1>Trips</h1><button id="knowledge-library">Knowledge Library</button>${rows.length?lifecycle.map(state=>{const group=rows.filter(row=>(row.lifecycle??'draft')===state);return group.length?`<section class="trip-library-group"><h2>${esc(state[0].toUpperCase()+state.slice(1))}</h2>${group.map(rowMarkup).join('')}</section>`:'';}).join(''):systemMarkup('no-active-trip')}<button id="create-trip">Create Trip</button><p id="library-message"></p></section><dialog id="library-dialog"></dialog>`;root.querySelectorAll('[data-trip]').forEach(button=>button.onclick=()=>selectTrip(button.dataset.trip));root.querySelectorAll('[data-trip-edit]').forEach(button=>button.onclick=()=>openTripEdit(button.dataset.tripEdit));root.querySelector('#create-trip').onclick=openCreateTrip;root.querySelector('#knowledge-library').onclick=()=>knowledgeUI.open();};await draw();if(navigator.onLine){const refresh=api.trips().then(async trips=>{for(const trip of trips)await store.upsertTripIndex(trip);if(!interactions.active&&generation===libraryGeneration)await draw();}).catch(()=>{const message=root.querySelector('#library-message');if(message)message.textContent='Online Trip refresh unavailable; showing local library. Try Sync again.';return false;});if(options.track)return (await refresh)!==false;}else if(options.track)return false;}
 async function selectTrip(tripId){if(interactions.active)return;knowledgeUI.leave();surface='journey';libraryGeneration++;const cached=await store.getPacket(tripId,null);if(!navigator.onLine&&!hasUsableLocalPacket(cached)){status.textContent='This Trip needs an online sync before it can open offline.';return;}if(hasUsableLocalPacket(cached)){deferredPacket=null;perspectiveParticipantId=null;await store.setActiveTrip(tripId,null);}trace?.markFirst('trip_switch_start');await launch(tripId,null);}
 async function switchPerspective(next){if(interactions.active){status.textContent='Finish the current interaction before changing perspective.';return;}const cached=await store.getPacket(packet.trip.id,next);if(!hasUsableLocalPacket(cached)&&!navigator.onLine){status.textContent='This perspective needs an online sync first.';return;}if(hasUsableLocalPacket(cached)){deferredPacket=null;perspectiveParticipantId=next;await store.setActiveTrip(packet.trip.id,next);}trace.markFirst('perspective_switch_start');await launch(packet.trip.id,next);trace.markFirst('perspective_packet_visible');}
 function openCreateTrip(){const owner=interactions.begin('trip-edit'),d=document.querySelector('#library-dialog');d.innerHTML=`<button id="close">Close</button><h2>Create Trip</h2><form id="trip-form"><label>Title<input name="title" required></label><label>Lifecycle<select name="lifecycle"><option selected>draft</option><option>upcoming</option><option>active</option></select></label><div id="trip-participants"></div><button type="button" id="add-person">Add participant</button><button>Create</button></form><p id="trip-message"></p>`;d.showModal();d.querySelector('#close').onclick=()=>d.close();d.querySelector('#add-person').onclick=()=>{d.querySelector('#trip-participants').insertAdjacentHTML('beforeend',participantRows([{id:newParticipantId(),name:''}]));};d.querySelector('#trip-form').onsubmit=async event=>{event.preventDefault();if(!navigator.onLine){d.querySelector('#trip-message').textContent='Trip creation needs a connection.';return;}try{const created=await api.mutate({operation:'createTrip',arguments:{trip:{title:event.currentTarget.title.value.trim(),lifecycle:event.currentTarget.lifecycle.value,participants:readParticipants(d)}}});const fresh=await api.packet(created.id);await store.putPacket(created.id,{packet:fresh,meta:{revision:fresh.revision,generatedAt:fresh.generatedAt,lastSync:new Date().toISOString(),usable:true}});d.close();await selectTrip(created.id);}catch(error){d.querySelector('#trip-message').textContent=error.message;}};onDialogClose(d,owner);}
@@ -257,7 +268,7 @@ async function launch(tripId=location.hash.slice(1)||null,perspective=undefined,
     onDeferred:next=>{if(!isCurrent())return false;deferredPacket={tripId:next.trip.id,perspectiveParticipantId:next.perspectiveParticipantId??null,packet:next,synchronized:true};status.textContent='Update ready when you finish';},
     trace:new PerformanceTrace({revision:__PORTER_REVISION__,eventLocalSaveMs:lastEventSaveMs,online:navigator.onLine,pwa:matchMedia('(display-mode:standalone)').matches})});
   if(!isCurrent())return false;activeRun=run;
-  if(!run.tripId&&attempt.state==='skipped'){await openLibrary();return true;}
+  if(!run.tripId&&attempt.state==='skipped'){return await openLibrary({track:Boolean(intentId)});}
   if(run.local?.meta?.usable){perspectiveParticipantId=run.perspectiveParticipantId;if(location.hash!=='#'+run.tripId)history.replaceState(null,'','#'+run.tripId);}
   const outcome=await run.sync;if(!isCurrent())return false;
   if(!outcome.ok){
@@ -284,6 +295,6 @@ if(fixtureMode){
 }
 if(!fixtureMode)installSignIn({button:document.querySelector('#account'),interactions,onClose:safe,onAuthentication:noteAuthentication,onPostLoginFailure:()=>{status.textContent='Signed in · could not start synchronization. Try Sync again.';},onSignedIn:signInSync,onDisconnected:()=>knowledgeUI.disconnected()});
 if(new URLSearchParams(location.search).get('porter-diagnostics')==='1')installDiagnostics(async()=>diagnosticsSnapshot({store,packet,viewPacket,activeRun,trace,revision:__PORTER_REVISION__,online:navigator.onLine,sw:await workerIdentity(),swError,lastError:lastRequestError,attempt:latestAttempt,authentication:lastAuthentication,update:updates?.snapshot()}));
-addEventListener('online',()=>{if(!interactions.active){if(knowledgeUI.active)knowledgeUI.sync();else launch();}});
+addEventListener('online',()=>{if(!handoff&&!interactions.active){if(knowledgeUI.active)knowledgeUI.sync();else launch();}});
 launch();document.querySelector('#refresh').onclick=()=>{if(handoff)return handoff;if(!interactions.active){if(knowledgeUI.active)knowledgeUI.sync();else launch();}};
 if(!import.meta.env.DEV&&'serviceWorker'in navigator)updates=installUpdates({interactions,revision:__PORTER_REVISION__,onError:error=>{swError=error;}});

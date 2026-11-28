@@ -40,7 +40,7 @@ export function installAuth(app,config,{store,newClient=()=>providerClient(confi
         const next=store.issue(session);if(handle)store.revoke(handle);writeCookies(res,next);
       }else{
         const migrate=!handle;
-        if(migrate){if(!jar[REFRESH] || Date.now()>=migrationUntil)throw rejected();limit();handle=store.issue({expires:0,refresh:jar[REFRESH]},jar[REFRESH]);}
+        if(migrate){if(!jar[REFRESH] || !(Date.now()<migrationUntil))throw rejected();limit();handle=store.issue({expires:0,refresh:jar[REFRESH]},jar[REFRESH]);}
         await store.renew(handle,async refresh=>unpack(await newClient().auth.refreshSession({refresh_token:refresh})),state=>{res.locals.auth.coordination=state;});
         if(migrate)writeCookies(res,handle);
       }
