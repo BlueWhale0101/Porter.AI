@@ -1,0 +1,37 @@
+# Increment 3 session-storage decision
+
+**Decision requested.** Keep one opaque random Porter session handle in a Secure, HttpOnly, SameSite=Strict, host-only cookie. Move the provider refresh credential to an encrypted durable session record. This draft opens the review gate before implementation.
+
+## Findings
+
+At 40d32fb the server converts network exceptions, provider failures, missing refresh cookies and owner mismatches to the same 401. The client prompts after a failed renewal based on the original resource response. getUser also maps provider errors to an authentication failure. The request wrapper shares one renewal promise within an instance. The login dialog releases interaction ownership and can start pending replay before identity verification and the explicit post-login launch. A failure of that identity request can skip the launch entirely.
+
+The new browser test starts two same-origin windows in one context and a separate context seeded with its cookies. Two subsequent cookie generations reach the sibling window. The separate context keeps its original generation and cannot see the sibling's local storage change. This models the install boundary using harmless markers. It does not measure iPhone suspension or exercise production credentials. WebKit documents the initial cookie copy and subsequent isolation. Supabase documents exceptions for reuse within the configured interval and for the active token's parent. An installation asleep for multiple rotations can outlast both exceptions.
+
+[WebKit installation behavior](https://webkit.org/blog/14787/webkit-features-in-safari-17-2/) · [Supabase session lifecycle](https://supabase.com/docs/guides/auth/sessions)
+
+The original incident remains unattributed. The investigation found successful upstream grants near the incident. A later read-only project-wide aggregate for November 27 22:00 through November 28 22:00 UTC counted 23 Auth log entries and 254 edge entries. Those counts cannot identify a Porter device or its renewal outcome. Device diagnostics and correlated Porter/proxy logs remain outstanding. The available project connector does not expose the management Auth configuration. Record the deployed JWT expiry, rotation flag, reuse interval, maximum duration, inactivity timeout and single-session restriction from a sanitized settings export before rollout. The 30-day refresh cookie in Porter source describes browser retention only.
+
+## Proposed implementation and trade-offs
+
+A browser lock can serialize requests in one storage partition. A short-lived in-process promise keyed by refresh credential can coalesce simultaneous calls but cannot bring a copied cookie up to date after days or a process restart. An independently authenticated session per installation is a lower-infrastructure alternative with a credential-entry step for the new installation. The durable-handle design supports both install-time continuity and independently signed-in sessions.
+
+Store a digest of a high-entropy handle, deployment owner, encrypted provider credentials, issued/expiry times, revision and revocation state in a server-only store. Review key provisioning, rotation, backups, expiry cleanup and storage access before deployment. Serialize refresh per session across processes with a bounded lease and a fenced revision check. Recheck expiry after acquiring the lease. Persist rotation before acknowledging waiters. On uncertain provider completion, retry within bounded policy using the last committed generation and provider recovery semantics. Surface uncertainty explicitly if recovery cannot be confirmed. Refresh responses need no new browser session cookie. Sign-out revokes the handle before clearing its cookie, and invalidates in-flight completions. A copied handle shares that revocation scope. Fresh sign-ins get independent handles. Preserve owner checks on every protected request and the existing origin checks.
+
+During migration, accept a valid legacy cookie pair once, serialize exchange and retire the legacy cookies after successful issuance. Design the exchange to tolerate a lost response and repeated migration from a copied jar. A stale pre-migration credential already rejected by the provider may require one sign-in. Rollback must retain a handle-aware reader or require reauthentication for migrated sessions. Keep TripPackets, tickets, mutation queues and projection independent throughout.
+
+## Outcome and handoff contract for review
+
+Classify access expiry, renewing, authenticated, definitive rejection, signed out, dependency failure, transport failure/timeout and rate limiting separately. Treat unrecognized upstream failures conservatively. Only a definitive rejection requests credentials. Bound each renewal and caller wait separately. Honor Retry-After and avoid automatic repeat submission of an uncertain mutation.
+
+Record one sign-in intent ID as soon as credentials are accepted. Resolve owner identity before executing protected work. Manual Sync during handoff joins that intent. Expose accepted, identity verified, sync started, completed and failed stages, including identity-stage failures and retry eligibility. Carry the intent ID to the Increment 1 sync attempt. An artifact failure terminates the sync intent while preserving the authenticated outcome. Increment 4 can consume the intent and its completion promise independently of the login UI.
+
+Allowlist trigger, request and renewal UUIDs, coarse result, retry count, wait/join result, backoff, cookie-presence booleans and handoff stage. Retain bounded sanitized history and a separate latest state. Keep credentials, handle digests, owner identifiers and travel payloads out of auth telemetry.
+
+## Physical iPhone acceptance after implementation
+
+1. Sign in in Safari. Install to Home Screen. Verify both surfaces can open a verified ticket and identify the same permitted owner.
+2. Leave the installation suspended across multiple access lifetimes while Safari continues using the Trip. Force-quit and reopen. Verify local first paint, advancing Journey and automatic renewal.
+3. Repeat in airplane mode with a queued edit. Restore Wi-Fi, then switch to cellular during renewal. Check that temporary failures preserve the ticket and edit, and recovery requires no extra credential entry.
+4. Trigger simultaneous syncs, lose a renewal response and retry. Compare intent and renewal IDs across contexts. Sign out during renewal, reopen both contexts and confirm the reviewed revocation scope.
+5. Sign in while pending work exists, immediately tap Sync and inject one artifact failure in staging. Verify one handoff, retained authenticated identity and successful retry. Repeat with a different account and check owner isolation.
