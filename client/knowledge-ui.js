@@ -75,7 +75,7 @@ export function createKnowledgeUI({root,status,store,request,fail,interactions,g
     }catch(e){d.querySelector('[data-knowledge-error]').textContent=e.message;}});
   }
   async function disconnected(){identityGeneration++;await remember(null,true);if(active){viewGeneration++;if(!interactions.active)await draw();}}
-  async function signedIn(){await verifyOwner();if(active)await draw();}
+  async function signedIn(){if(!await verifyOwner())throw Error('Account changed during sign-in');if(active)await draw();}
   async function restoreSession(){await initOwner();return session;}
   return {open,leave,draw,sync,signedIn,disconnected,restoreSession,session,network,get active(){return active;}};
 }

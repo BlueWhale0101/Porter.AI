@@ -15,7 +15,7 @@ async function waitForRenewal(renewal,signal) {
 
 // Network-only boundary. Constructing this client performs no I/O or authentication.
 export function sessionFetch({fetcher=fetch,onAuthenticationRequired=()=>{},onAuthentication=()=>{}}={}) {
-  let refresh;
+  let refresh, cooldown=0;
   return async function request(url,options={},observation) {
     const {phase,attempt}=observation??{};
     const send=async()=>{
@@ -30,9 +30,15 @@ export function sessionFetch({fetcher=fetch,onAuthenticationRequired=()=>{},onAu
     let response=await send();
     if(response.status!==401)return response;
     const headers=attempt?{'X-Porter-Sync-Attempt':attempt.id}:{};
-    refresh??=fetcher('/auth/refresh',{method:'POST',credentials:'same-origin',headers}).finally(()=>{refresh=null;});
+    if(Date.now()<cooldown)throw new SyncFailure('session_renewal','authentication','auth_rate_limited',{status:429});
+    const joined=Boolean(refresh);
+    const renewalId=refresh?.id??crypto.randomUUID();
+    headers['X-Porter-Renewal']=renewalId;
+    onAuthentication({operation:'renewal',state:'renewing',renewalId,joined,trigger:phase??'request'});
+    refresh??=fetcher('/auth/refresh',{method:'POST',credentials:'same-origin',headers,signal:AbortSignal.timeout(20000)}).finally(()=>{refresh=null;});
+    refresh.id=renewalId;
     let renewal;
-    try{renewal=await waitForRenewal(refresh,observation&&options.signal);}
+    try{renewal=await waitForRenewal(refresh,options.signal);}
     catch(error){
       if(!observation||!options.signal?.aborted)onAuthentication({operation:'renewal',state:'failed',status:null,requestId:null});
       if(observation){
@@ -42,14 +48,16 @@ export function sessionFetch({fetcher=fetch,onAuthenticationRequired=()=>{},onAu
       throw error;
     }
     const correlation=responseCorrelation(renewal);
-    onAuthentication({operation:'renewal',state:renewal.ok?'succeeded':'failed',...correlation});
+    const code=renewal.status===401?'authentication_failed':renewal.status===429?'auth_rate_limited':'auth_dependency';
+    if(renewal.status===429)cooldown=Date.now()+1000*Math.min(300,Math.max(1,Number(renewal.headers.get('Retry-After'))||1));
+    onAuthentication({operation:'renewal',state:renewal.ok?'succeeded':'failed',outcome:renewal.ok?'authenticated':code,renewalId,joined,...correlation});
     if(attempt)attempt.requests.session_renewal=correlation;
     if(renewal.ok)response=await send();
-    if(response.status===401)onAuthenticationRequired();
+    if(renewal.status===401)onAuthenticationRequired();
     if(observation&&!renewal.ok){
-      throw new SyncFailure('session_renewal','authentication',renewal.status===401?'authentication_failed':'renewal_failed',correlation);
+      throw new SyncFailure('session_renewal','authentication',code,correlation);
     }
-    return response;
+    return renewal.ok?response:renewal;
   };
 }
 export function installSignIn({button,interactions,onClose,onSignedIn,onPostLoginFailure=()=>{},onAuthentication=()=>{},onDisconnected=()=>{}}) {
@@ -65,12 +73,12 @@ export function installSignIn({button,interactions,onClose,onSignedIn,onPostLogi
       try{const response=await fetch('/auth/login',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify({email:form.elements.email.value.trim(),password:form.elements.password.value})});
         form.elements.password.value='';
         onAuthentication({operation:'login',state:response.ok?'succeeded':'failed',...responseCorrelation(response)});
-        if(!response.ok)throw new Error(response.status===429?'Please wait a few minutes and try again.':'Sign in failed. Check your Porter account and password.');
-        accepted=true;button.textContent='Account';dialog.close();await onClose(owner);await onSignedIn();
+        if(!response.ok)throw new Error(response.status===429?'Please wait a few minutes and try again.':response.status===401?'Sign in failed. Check your Porter account and password.':'Sign-in service unavailable. Try again.');
+        accepted=true;button.textContent='Account';const handoff=onSignedIn(async()=>{dialog.close();await onClose(owner);});await handoff;
       }catch(error){if(accepted)onPostLoginFailure();else dialog.querySelector('[role=status]').textContent=error.message;}finally{submit.disabled=false;}
     };
     dialog.querySelector('[data-logout]').onclick=async()=>{
-      try{const response=await fetch('/auth/logout',{method:'POST',credentials:'same-origin'});if(!response.ok)throw new Error();await onDisconnected();button.textContent='Sign in';dialog.querySelector('[role=status]').textContent='Sync disconnected. Local travel data is still saved on this device.';}catch{dialog.querySelector('[role=status]').textContent='Connect to the internet to disconnect this session.';}
+      try{const response=await fetch('/auth/logout',{method:'POST',credentials:'same-origin'});if(!response.ok)throw new Error();onAuthentication({operation:'logout',state:'signed_out',...responseCorrelation(response)});await onDisconnected();button.textContent='Sign in';dialog.querySelector('[role=status]').textContent='Sync disconnected. Local travel data is still saved on this device.';}catch{dialog.querySelector('[role=status]').textContent='Connect to the internet to disconnect this session.';}
     };
   };
 }

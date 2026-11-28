@@ -114,13 +114,13 @@ test('scoped renewal errors retain the renewal response correlation without expo
   const request=sessionFetch({fetcher,onAuthentication:event=>events.push(event)});
   await assert.rejects(request('/test',{}, {phase:'trip_retrieval',attempt}),error=>{
     assert.deepEqual(error.summary(),{
-      phase:'session_renewal',category:'authentication',code:'renewal_failed',
-      message:'Session renewal failed. Try Sync again.',status:429,requestId,
+      phase:'session_renewal',category:'authentication',code:'auth_rate_limited',
+      message:'Authentication is rate limited. Try again later.',status:429,requestId,
     });
     return true;
   });
   assert.equal(attempt.requests.trip_retrieval.requestId,null);
-  assert.deepEqual(events,[{operation:'renewal',state:'failed',status:429,requestId}]);
+  assert.equal(events[0].state,'renewing');assert.equal(events.at(-1).outcome,'auth_rate_limited');assert.equal(events.at(-1).requestId,requestId);
 });
 
 test('a caller timeout during renewal does not abort another caller’s shared renewal',async()=>{

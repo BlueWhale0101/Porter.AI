@@ -10,6 +10,7 @@ export async function createAuthenticatedPorterRuntime(accessToken, config = pro
   const bucket=config.PORTER_ARTIFACT_BUCKET ?? 'porter-artifacts';
   const client=createClient(url,key,{auth:{persistSession:false,autoRefreshToken:false},global:{headers:{Authorization:`Bearer ${accessToken}`}}});
   const {data,error}=await client.auth.getUser(accessToken);
+  if(error && ![401,403].includes(error.status) && !['bad_jwt','session_not_found','user_not_found'].includes(error.code)){const failure=new Error('Authentication service unavailable');failure.authStatus=error.status===429?429:503;throw failure;}
   if(error || !data.user) throw new AuthenticationError('Porter authentication failed');
   const storage=new SupabaseArtifactStorage(client,bucket);
   return { service:new PersistentPorterService(new SupabasePorterRepository(client),data.user.id,storage), storage, client };

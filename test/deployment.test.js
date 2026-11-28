@@ -1,3 +1,4 @@
+import {SessionStore} from '../server/session-store.mjs';
 import test from 'node:test';
 import { request as httpRequest } from 'node:http';
 import assert from 'node:assert/strict';
@@ -58,8 +59,8 @@ test('a validated JWT from another owner cannot access this single-owner deploym
  assert.equal((await request('/client/trips',{headers:{Authorization:'Bearer other'}})).status,401);
 });
 test('sign-in and refresh set secure HttpOnly cookies without returning tokens',async t=>{
- const calls=[];const result={data:{user:{id:owner},session:{access_token:'access-secret',refresh_token:'refresh-secret',expires_in:3600}}};
- const {request}=await host(t,{authOptions:{newClient:()=>({auth:{signInWithPassword:async x=>{calls.push(x);return result;},refreshSession:async x=>{calls.push(x);return result;}}})}});
+ const calls=[];const store=new SessionStore(':memory:',Buffer.alloc(32),owner);t.after(()=>store.db.close());const result={data:{user:{id:owner},session:{access_token:'access-secret',refresh_token:'refresh-secret',expires_in:3600}}};
+ const {request}=await host(t,{authOptions:{store,migrationUntil:Date.now()+60000,newClient:()=>({auth:{signInWithPassword:async x=>{calls.push(x);return result;},refreshSession:async x=>{calls.push(x);return result;}}})}});
  const login=await request('/auth/login',{method:'POST',headers:{Origin:origin,'Content-Type':'application/json'},body:JSON.stringify({email:'test@example.com',password:'password'})});
  assert.deepEqual(await login.json(),{ok:true});for(const cookie of login.headers.getSetCookie()){assert.match(cookie,/HttpOnly; Secure; SameSite=Strict/);assert.match(cookie,/Path=\//);}
  const refresh=await request('/auth/refresh',{method:'POST',headers:{Origin:origin,Cookie:'__Host-porter-refresh=refresh-secret'}});assert.equal(refresh.status,200);assert.deepEqual(calls.at(-1),{refresh_token:'refresh-secret'});
