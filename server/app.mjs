@@ -35,7 +35,7 @@ export function createProductionApp({config,dist,build,runtimeForToken=token=>cr
   app.get('/health',(_req,res)=>res.set('Cache-Control','no-store').json({ok:true,service:'Porter.AI',revision:build.revision,buildId:build.buildId}));
   const accessCookie=installAuth(app,config,authOptions);
   const ownedRuntime=async token=>{const runtime=await runtimeForToken(token);if(runtime.service.ownerId!==config.ownerId)throw new AuthenticationError('Account is not authorized for this Porter deployment');return runtime;};
-  app.use('/client',(req,_res,next)=>{if(!req.headers.authorization){let token;try{token=accessCookie(req,_res);}catch(error){return _res.status(error.status===401?401:503).json({code:error.status===401?'session_rejected':'auth_dependency'});}if(token)req.headers.authorization=`Bearer ${token}`;}next();});
+  app.use('/client',(req,_res,next)=>{if(!req.headers.authorization){let token;try{token=accessCookie(req,_res);}catch(error){return _res.set('Cache-Control','no-store').status(error.status===401?401:503).json({code:error.status===401?'session_rejected':'auth_dependency'});}if(token)req.headers.authorization=`Bearer ${token}`;}next();});
   app.use(createClientApi(ownedRuntime,hosts));
   app.use(['/client','/auth','/mcp'],(_req,res)=>res.status(404).set('Cache-Control','no-store').json({code:'not_found'}));
   app.use(express.static(dist,{dotfiles:'deny',index:'index.html',setHeaders(res,path){res.setHeader('Cache-Control',/\/assets\//.test(path)?'public, max-age=31536000, immutable':'no-cache');if(path.endsWith('/sw.js'))res.setHeader('Service-Worker-Allowed','/');}}));

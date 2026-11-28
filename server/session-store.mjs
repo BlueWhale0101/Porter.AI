@@ -19,7 +19,7 @@ export class SessionStore {
     this.key=key;this.owner=owner;this.clock=clock;
     this.db=new DatabaseSync(path);
     this.db.exec(`PRAGMA busy_timeout=2000; PRAGMA journal_mode=WAL;
-      CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY, secret BLOB, until_ms INTEGER, lease TEXT, lease_end INTEGER DEFAULT 0);`);
+      CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY, secret BLOB, until_ms INTEGER, lease TEXT, lease_end INTEGER DEFAULT 0, retry_at INTEGER DEFAULT 0, retry_status INTEGER DEFAULT 0);`);
   }
   id(handle){return createHash('sha256').update(handle).digest('hex');}
   seal(id,value){
@@ -57,7 +57,13 @@ export class SessionStore {
     while(Date.now()<deadline){
       const current=this.read(handle);
       if(current.expires>this.clock()+1000){report('current');return;}
-      if(!this.db.prepare('UPDATE sessions SET lease=?,lease_end=? WHERE id=? AND secret IS NOT NULL AND (lease IS NULL OR lease_end<=?)').run(lease,this.clock()+20000,id,this.clock()).changes){report('joined');await sleep(80);continue;}
+      const retry=this.db.prepare('SELECT retry_at,retry_status FROM sessions WHERE id=?').get(id);
+      if(retry?.retry_at>this.clock()){
+        report('backoff');
+        const error=new SessionError(retry.retry_status,retry.retry_status===429?'auth_rate_limited':'auth_dependency');
+        error.retryAfter=Math.ceil((retry.retry_at-this.clock())/1000);throw error;
+      }
+      if(!this.db.prepare('UPDATE sessions SET lease=?,lease_end=? WHERE id=? AND secret IS NOT NULL AND (lease IS NULL OR lease_end<=?) AND retry_at<=?').run(lease,this.clock()+20000,id,this.clock(),this.clock()).changes){report('joined');await sleep(80);continue;}
       try{
         const latest=this.read(handle);
         if(latest.expires>this.clock()+1000)return;
@@ -66,7 +72,12 @@ export class SessionStore {
         if(!this.db.prepare('UPDATE sessions SET secret=? WHERE id=? AND lease=? AND secret IS NOT NULL').run(this.seal(id,next),id,lease).changes)throw new SessionError(503,'auth_superseded');
         return;
       }catch(error){
-        if(error instanceof SessionError && error.status===401)this.db.prepare('UPDATE sessions SET secret=NULL WHERE id=? AND lease=?').run(id,lease);
+        if(error instanceof SessionError && error.status===401){
+          if(!this.db.prepare('UPDATE sessions SET secret=NULL WHERE id=? AND lease=?').run(id,lease).changes)throw new SessionError(503,'auth_superseded');
+        }else{
+          const status=error?.status===429?429:503;
+          this.db.prepare('UPDATE sessions SET retry_at=?,retry_status=? WHERE id=? AND lease=?').run(this.clock()+(status===429?300000:2000),status,id,lease);
+        }
         throw error;
       }finally{this.db.prepare('UPDATE sessions SET lease=NULL WHERE id=? AND lease=?').run(id,lease);}
     }

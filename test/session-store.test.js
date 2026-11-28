@@ -20,9 +20,13 @@ test('two workers share renewal after suspension, lost response and restart',asy
   assert.notEqual(row.id,handle);assert.ok(!Buffer.from(row.secret).includes(Buffer.from('rotated')));
 });
 test('temporary failures retain renewal state and logout fences late rotation',async()=>{
-  const store=new SessionStore(':memory:',randomBytes(32),'owner'),handle=store.issue({refresh:'old',expires:0});
+  let clock=Date.now();const store=new SessionStore(':memory:',randomBytes(32),'owner',()=>clock),handle=store.issue({refresh:'old',expires:0});
   try{
-    for(const status of [429,503])await assert.rejects(store.renew(handle,async()=>{throw providerFailure({status});},()=>{}),e=>e.status===status);
+    for(const status of [429,503]){
+      await assert.rejects(store.renew(handle,async()=>{throw providerFailure({status});},()=>{}),e=>e.status===status);
+      await assert.rejects(store.renew(handle,()=>assert.fail('Backoff must precede provider I/O'),()=>{}),e=>e.status===status && e.retryAfter>0);
+      clock+=300001;
+    }
     let release;
     const renewal=store.renew(handle,()=>new Promise(resolve=>{release=resolve;}),()=>{});
     store.revoke(handle);release({access:'late',refresh:'late',expires:Date.now()+3600000});

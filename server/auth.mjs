@@ -47,7 +47,7 @@ export function installAuth(app,config,{store,newClient=()=>providerClient(confi
       res.locals.auth.outcome=req.path==='/auth/logout'?'signed_out':'authenticated';res.json({ok:true});
     }catch(error){
       const failure=error instanceof SessionError?error:new SessionError(503,'auth_dependency');
-      res.locals.auth.outcome=failure.code;if(failure.status===429)res.set('Retry-After','300');
+      res.locals.auth.outcome=failure.code;if(failure.status===429||failure.retryAfter)res.set('Retry-After',String(failure.retryAfter??300));
       res.status(failure.status).json({code:failure.code});
     }
   });

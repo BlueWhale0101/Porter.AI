@@ -96,3 +96,29 @@ test('backend exceptions become actionable 503s without exposing backend details
  const response=await request('/client/trips',{headers:{Authorization:'Bearer valid'}});
  assert.equal(response.status,503);const body=await response.json();assert.equal(body.code,'backend_error');assert.ok(!body.message.includes('password'));
 });
+
+test('copied Porter handle renews once after suspension and both contexts honor sign-out',async t=>{
+ const store=new SessionStore(':memory:',Buffer.alloc(32),owner);
+ t.after(()=>store.db.close());
+ const session=(access,refresh,expires_in)=>({data:{user:{id:owner},session:{access_token:access,refresh_token:refresh,expires_in}}});
+ let rotations=0,unavailable=true;
+ const {request}=await host(t,{authOptions:{store,newClient:()=>({auth:{
+   signInWithPassword:async()=>session('expired','synthetic-refresh',-7200),
+   refreshSession:async()=>{rotations++;await new Promise(r=>setTimeout(r,15));return unavailable?{error:{status:503}}:session('valid','rotated',3600);}
+ }})}});
+ const login=await request('/auth/login',{method:'POST',headers:{Origin:origin,'Content-Type':'application/json'},body:JSON.stringify({email:'synthetic',password:'synthetic'})});
+ const cookie=login.headers.getSetCookie()[0].split(';')[0],headers={Cookie:cookie,Origin:origin};
+ assert.match(cookie,/^__Host-porter-session=/);
+ const renew=()=>request('/auth/refresh',{method:'POST',headers});
+ assert.equal((await request('/client/trips',{headers})).status,401);
+ assert.equal((await renew()).status,503);
+ unavailable=false;
+ const clock=Date.now();store.clock=()=>clock+3000;
+ const replies=await Promise.all([renew(),renew()]);
+ assert.ok(replies.every(r=>r.ok && !r.headers.has('set-cookie')));
+ assert.equal(rotations,2);
+ assert.equal((await request('/client/trips',{headers})).status,200);
+ assert.equal((await request('/auth/logout',{method:'POST',headers})).status,200);
+ assert.equal((await renew()).status,401);
+ assert.equal((await request('/client/trips',{headers})).status,401);
+});
