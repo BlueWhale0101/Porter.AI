@@ -1,5 +1,7 @@
 const messages = {
   authentication_failed: 'Sign in to synchronize.',
+  auth_rate_limited:'Authentication is rate limited. Try again later.',
+  auth_dependency:'Authentication service temporarily unavailable.',
   renewal_failed: 'Session renewal failed. Try Sync again.',
   trip_unavailable: 'The Trip could not be retrieved.',
   invalid_packet: 'The server returned an invalid TripPacket.',

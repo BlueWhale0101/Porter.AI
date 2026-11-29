@@ -1,3 +1,4 @@
+import {SessionStore} from '../server/session-store.mjs';
 import test from 'node:test';
 import { request as httpRequest } from 'node:http';
 import assert from 'node:assert/strict';
@@ -58,8 +59,8 @@ test('a validated JWT from another owner cannot access this single-owner deploym
  assert.equal((await request('/client/trips',{headers:{Authorization:'Bearer other'}})).status,401);
 });
 test('sign-in and refresh set secure HttpOnly cookies without returning tokens',async t=>{
- const calls=[];const result={data:{user:{id:owner},session:{access_token:'access-secret',refresh_token:'refresh-secret',expires_in:3600}}};
- const {request}=await host(t,{authOptions:{newClient:()=>({auth:{signInWithPassword:async x=>{calls.push(x);return result;},refreshSession:async x=>{calls.push(x);return result;}}})}});
+ const calls=[];const store=new SessionStore(':memory:',Buffer.alloc(32),owner);t.after(()=>store.db.close());const result={data:{user:{id:owner},session:{access_token:'access-secret',refresh_token:'refresh-secret',expires_in:3600}}};
+ const {request}=await host(t,{authOptions:{store,migrationUntil:Date.now()+60000,newClient:()=>({auth:{signInWithPassword:async x=>{calls.push(x);return result;},refreshSession:async x=>{calls.push(x);return result;}}})}});
  const login=await request('/auth/login',{method:'POST',headers:{Origin:origin,'Content-Type':'application/json'},body:JSON.stringify({email:'test@example.com',password:'password'})});
  assert.deepEqual(await login.json(),{ok:true});for(const cookie of login.headers.getSetCookie()){assert.match(cookie,/HttpOnly; Secure; SameSite=Strict/);assert.match(cookie,/Path=\//);}
  const refresh=await request('/auth/refresh',{method:'POST',headers:{Origin:origin,Cookie:'__Host-porter-refresh=refresh-secret'}});assert.equal(refresh.status,200);assert.deepEqual(calls.at(-1),{refresh_token:'refresh-secret'});
@@ -94,4 +95,32 @@ test('backend exceptions become actionable 503s without exposing backend details
  const {request}=await host(t,{runtimeForToken:async()=>{throw new Error('database password or SQL must not be public');}});
  const response=await request('/client/trips',{headers:{Authorization:'Bearer valid'}});
  assert.equal(response.status,503);const body=await response.json();assert.equal(body.code,'backend_error');assert.ok(!body.message.includes('password'));
+});
+
+test('copied Porter handle renews once after suspension and both contexts honor sign-out',async t=>{
+ const store=new SessionStore(':memory:',Buffer.alloc(32),owner);
+ t.after(()=>store.db.close());
+ const session=(access,refresh,expires_in)=>({data:{user:{id:owner},session:{access_token:access,refresh_token:refresh,expires_in}}});
+ let rotations=0,unavailable=true;
+ const {request}=await host(t,{authOptions:{store,newClient:()=>({auth:{
+   signInWithPassword:async()=>session('expired','synthetic-refresh',-7200),
+   refreshSession:async()=>{rotations++;await new Promise(r=>setTimeout(r,15));return unavailable?{error:{status:503}}:session('valid','rotated',3600);}
+ }})}});
+ const login=await request('/auth/login',{method:'POST',headers:{Origin:origin,'Content-Type':'application/json'},body:JSON.stringify({email:'synthetic',password:'synthetic'})});
+ const cookie=login.headers.getSetCookie()[0].split(';')[0],headers={Cookie:cookie,Origin:origin};
+ assert.match(cookie,/^__Host-porter-session=/);
+ const renew=()=>request('/auth/refresh',{method:'POST',headers});
+ assert.equal((await request('/client/trips',{headers})).status,401);
+ assert.equal((await renew()).status,503);
+ unavailable=false;
+ const clock=Date.now();store.clock=()=>clock+3000;
+ const legacy=await request('/auth/refresh-handle',{method:'POST',headers:{Origin:origin,Cookie:'__Host-porter-refresh=synthetic'}});
+ assert.equal(legacy.status,503);assert.equal(legacy.headers.has('set-cookie'),false);
+ const replies=await Promise.all([renew(),request('/auth/refresh-handle',{method:'POST',headers})]);
+ assert.ok(replies.every(r=>r.ok && !r.headers.has('set-cookie')));
+ assert.equal(rotations,2);
+ assert.equal((await request('/client/trips',{headers})).status,200);
+ assert.equal((await request('/auth/logout',{method:'POST',headers})).status,200);
+ assert.equal((await renew()).status,401);
+ assert.equal((await request('/client/trips',{headers})).status,401);
 });

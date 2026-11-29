@@ -31,6 +31,7 @@ export async function handleClientMutation(request,runtimeForRequest=token=>crea
 }
 
 function publicError(error,response){
+  if(error.authStatus)return response.status(error.authStatus).set('X-Porter-Auth-Outcome',error.authStatus===429?'auth_rate_limited':'auth_dependency').json({code:error.authStatus===429?'auth_rate_limited':'auth_dependency'});
   if(error instanceof ConflictError)return response.status(409).json({code:'revision_conflict',message:'Revision conflict',expected:error.expected,actual:Number.isInteger(error.actual)?error.actual:null});
   if(error instanceof NotFoundError)return response.status(404).json({code:'not_found',message:'Trip is no longer available'});
   const authentication=error instanceof AuthenticationError,conflict=error instanceof ConflictError,invalid=error instanceof TypeError;

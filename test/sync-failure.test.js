@@ -114,13 +114,13 @@ test('scoped renewal errors retain the renewal response correlation without expo
   const request=sessionFetch({fetcher,onAuthentication:event=>events.push(event)});
   await assert.rejects(request('/test',{}, {phase:'trip_retrieval',attempt}),error=>{
     assert.deepEqual(error.summary(),{
-      phase:'session_renewal',category:'authentication',code:'renewal_failed',
-      message:'Session renewal failed. Try Sync again.',status:429,requestId,
+      phase:'session_renewal',category:'authentication',code:'auth_rate_limited',
+      message:'Authentication is rate limited. Try again later.',status:429,requestId,
     });
     return true;
   });
   assert.equal(attempt.requests.trip_retrieval.requestId,null);
-  assert.deepEqual(events,[{operation:'renewal',state:'failed',status:429,requestId}]);
+  assert.equal(events[0].state,'renewing');assert.equal(events.at(-1).outcome,'auth_rate_limited');assert.equal(events.at(-1).requestId,requestId);
 });
 
 test('a caller timeout during renewal does not abort another caller’s shared renewal',async()=>{
@@ -144,4 +144,17 @@ test('a caller timeout during renewal does not abort another caller’s shared r
   release();
   assert.equal((await second).ok,true);
   assert.equal(calls,1);
+});
+
+test('only a definitive renewal response asks for credentials; retry recovers without login',async()=>{
+  for(const [status,code,prompt] of [[503,'auth_dependency',0],[401,'unclassified',0],[401,'session_rejected',1]]){
+    let recovered=false,active=false,prompts=0;
+    const request=sessionFetch({onAuthenticationRequired:()=>prompts++,fetcher:async url=>{
+      if(url==='/auth/refresh'){if(recovered){active=true;return new Response('{}');}return Response.json({code},{status});}
+      return new Response(null,{status:active?200:401});
+    }});
+    assert.equal((await request('/client/identity')).status,prompt?401:503);
+    assert.equal(prompts,prompt);recovered=true;
+    assert.equal((await request('/client/identity')).status,200);
+  }
 });
