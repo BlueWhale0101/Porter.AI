@@ -89,7 +89,7 @@ test('failed sync keeps the Trip, ticket and queued edit after sign-in and recov
   expect(saved.knowledge.filter(item=>item.title==='Draft retained across failure')).toHaveLength(1);
 });
 
-test('manual Sync joins the accepted login until verified identity and one successful packet commit',async({page,context,request})=>{
+for(const transition of [null,'login','logout','local logout'])test(transition ? transition+' transition supersedes sign-in during identity verification' : 'manual Sync joins the accepted login until verified identity and one successful packet commit',async({page,context,request})=>{
   const {tripId}=await(await request.post('/__test/reset')).json();
   await context.addCookies([{name:'browser-regression-access',value:'browser-regression',url:'http://localhost:4178',httpOnly:true}]);
   await page.goto('/?porter-diagnostics=1#'+tripId);
@@ -106,6 +106,22 @@ test('manual Sync joins the accepted login until verified identity and one succe
   await page.locator('#sign-in-dialog button[type=submit]').tap();
   await expect.poll(()=>Boolean(releaseIdentity)).toBe(true);
   await page.locator('#refresh').tap();expect(packets).toBe(0);
+  if(transition){
+    if(transition==='local logout'){
+      await page.route('**/auth/logout',route=>route.fulfill({json:{ok:true}}));
+      await page.locator('#account').tap();
+      await page.locator('#sign-in-dialog [data-logout]').tap();
+    }else await page.evaluate(kind=>{
+      const channel=new BroadcastChannel('porter-auth-change');
+      channel.postMessage(kind);channel.close();
+    },transition);
+    await expect.poll(async()=>(await diagnostics(page)).authentication?.handoff?.stage).toBe('superseded');
+    const finished=page.waitForResponse('**/client/identity');
+    releaseIdentity();await finished;
+    expect((await diagnostics(page)).authentication.handoff.stage).toBe('superseded');
+    expect(packets).toBe(0);
+    return;
+  }
   releaseIdentity();
   await expect.poll(async()=>(await diagnostics(page)).authentication?.handoff?.stage).toBe('sync_completed');
   expect(packets).toBe(1);

@@ -31,9 +31,24 @@ const store=fixture?.store??new IndexedDbStore(), root=document.querySelector('#
 let activeRun, packet, viewPacket, trace, deferredPacket=null, door={eventId:null,index:0}, surface='journey', perspectiveParticipantId=null;
 let calendarMode='week',calendarWeek=null,calendarTrip=null;
 let latestAttempt=null,lastAuthentication=null,lastRequestError=null,swError=null,updates=null,lastEventSaveMs=null;
+let authGeneration=0;
 let handoff=null,handoffHistory=[],authHistory=[];
+function transitionAuthentication(){
+  if(handoff){
+    const entry={intentId:handoffHistory.at(-1).intentId,stage:'superseded'};
+    handoffHistory=[...handoffHistory.slice(-7),entry];
+    lastAuthentication={...lastAuthentication,handoff:entry,handoffHistory};
+  }
+  authGeneration++;
+  handoff=null;
+  request.reset();
+  launchGeneration++;
+  libraryGeneration++;
+  deferredPacket=null;
+  deferredHydration=null;
+}
 const noteAuthentication=result=>{
-  if((result.operation==='login' && result.state==='succeeded')||result.operation==='logout'){request.reset();launchGeneration++;sessionChannel?.postMessage(result.operation);}
+  if((result.operation==='login' && result.state==='succeeded')||result.operation==='logout'){transitionAuthentication();sessionChannel?.postMessage(result.operation);}
   const entry={...result,at:new Date().toISOString()};
   authHistory=[...authHistory.slice(-15),entry];
   lastAuthentication={...entry,history:authHistory,handoff:handoffHistory.at(-1)??null};
@@ -41,18 +56,33 @@ const noteAuthentication=result=>{
 };
 async function signInSync(release){
   if(handoff)return handoff;
+  const generation=authGeneration;
+  const current=()=>generation===authGeneration;
   const intentId=crypto.randomUUID();
   const mark=stage=>{const entry={intentId,stage};handoffHistory=[...handoffHistory.slice(-7),entry];lastAuthentication={...lastAuthentication,handoff:entry,handoffHistory};};
   mark('credentials_accepted');
   handoff=Promise.resolve().then(async()=>{
-    await release();await knowledgeUI.signedIn();mark('identity_verified');mark('sync_started');
+    await release();if(!current())return;
+    await knowledgeUI.signedIn();if(!current())return;
+    mark('identity_verified');mark('sync_started');
     const knowledgeSession=await knowledgeUI.restoreSession();
+    if(!current())return;
     const network=knowledgeUI.network.forOwner(knowledgeSession.ownerId);
-    const remaining=await replayQueue(store,{...api,identity:network.identity,get:network.get,association:network.association},knowledgeSession);
+    // A claim or an owner check can yield between queue selection and dispatch.
+    const guarded=operation=>(...args)=>{
+      if(!current())throw new SyncFailure('session_renewal','cancelled','superseded');
+      return operation(...args);
+    };
+    const remaining=await replayQueue(store,{
+      mutate:guarded(api.mutate),identity:guarded(network.identity),
+      get:guarded(network.get),association:guarded(network.association),
+    },knowledgeSession,current);
+    if(!current())return;
     if(knowledgeUI.active)await knowledgeUI.draw();
-    else if(await launch(undefined,undefined,false,intentId)===false){mark('sync_failed');return;}
+    else if(await launch(undefined,undefined,false,intentId)===false){if(current())mark('sync_failed');return;}
+    if(!current())return;
     mark(remaining.some(row=>row.state!=='conflict')?'sync_failed':'sync_completed');
-  }).catch(error=>{mark(handoffHistory.at(-1)?.stage==='credentials_accepted'?'identity_failed':'sync_failed');throw error;}).finally(()=>{handoff=null;});
+  }).catch(error=>{if(!current())return;mark(handoffHistory.at(-1)?.stage==='credentials_accepted'?'identity_failed':'sync_failed');throw error;}).finally(()=>{if(current())handoff=null;});
   return handoff;
 }
 const request=sessionFetch({
@@ -62,8 +92,10 @@ const request=sessionFetch({
 const sessionChannel=typeof BroadcastChannel==='function'?new BroadcastChannel('porter-auth-change'):null;
 sessionChannel?.addEventListener('message',async event=>{
   if(!['login','logout'].includes(event.data))return;
-  request.reset();launchGeneration++;
+  transitionAuthentication();
+  const generation=authGeneration;
   await knowledgeUI.disconnected();
+  if(generation!==authGeneration)return;
   document.querySelector('#account').textContent=event.data==='logout'?'Sign in':'Account';
 });
 const headers=()=>({});
@@ -235,7 +267,7 @@ async function openTripEdit(tripId){if(interactions.active)return;const owner=in
 // A queued close event can belong to Quick Actions before the same dialog is
 // reopened as an editor. Do not release the new owner until it actually closes.
 function onDialogClose(dialog,owner){const close=()=>{if(dialog.open)return;dialog.removeEventListener('close',close);safe(owner);};dialog.addEventListener('close',close);}
-async function safe(owner){if(!interactions.owns(owner))return;deferredPacket=await releaseAndAdoptIfSafe(interactions,owner,deferredPacket,next=>{if(next.tripId===(hydratingTrip??packet?.trip?.id))return render(next.packet,{local:next.local??false,synchronized:next.synchronized,trace});});if(!interactions.active){refreshJourneyClock();if(packet?.trip?.id&&await store.isTripDeleted(packet.trip.id)){if(!interactions.active)await leaveDeletedTrip(packet.trip.id);return;}if(deferredHydration){const h=deferredHydration;hydrationState(h.phase,h.trace,h.error);}await updates?.safe();if(!handoff&&navigator.onLine&&(await store.pending()).length)syncEvents();}}
+async function safe(owner){if(!interactions.owns(owner))return;const generation=authGeneration,isCurrent=()=>generation===authGeneration;const candidate=deferredPacket;deferredPacket=null;await releaseAndAdoptIfSafe(interactions,owner,candidate,next=>{if(next.tripId===(hydratingTrip??packet?.trip?.id))return render(next.packet,{local:next.local??false,synchronized:next.synchronized,trace,isCurrent});});if(!isCurrent())return;if(!interactions.active){refreshJourneyClock();if(packet?.trip?.id&&await store.isTripDeleted(packet.trip.id)){if(!interactions.active)await leaveDeletedTrip(packet.trip.id);return;}if(deferredHydration){const h=deferredHydration;hydrationState(h.phase,h.trace,h.error);}await updates?.safe();if(isCurrent()&&!handoff&&navigator.onLine&&(await store.pending()).length&&isCurrent())syncEvents();}}
 function hydrationState(phase,nextTrace,error){
   trace=nextTrace;hydratingTrip=trace.context.tripId;hydratingPerspective=trace.context.perspectiveParticipantId;if(interactions.active){deferredHydration={phase,trace:nextTrace,error};status.textContent=phase==='failed'?'Trip preparation failed':phase;return;}deferredHydration=null;root.dataset.surface='preparing';
   root.innerHTML=`<section class="preparing-trip" role="status"><h1>${phase==='failed'?'Trip could not be prepared':'Preparing trip…'}</h1><p>${phase==='failed'?esc(error?.message??'Connect and try again.'):esc(phase)}</p>${phase==='failed'?'<button id="retry-trip">Retry</button><button id="back-trips">Trips</button>':''}</section>`;

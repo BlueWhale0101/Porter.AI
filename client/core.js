@@ -137,11 +137,12 @@ export async function syncPacket({
   }finally{clearTimeout(timer);}
 }
 const replays=new WeakMap();
-export function replayQueue(store,api,knowledgeSession=null){
+export function replayQueue(store,api,knowledgeSession=null,isCurrent=()=>true){
   if(replays.has(store))return replays.get(store);
   const perform=async()=>{
     for(const mutation of (await store.allMutations()).filter(x=>x.state!=='acknowledged'||x.localKnowledge&&!x.reconciled)){
       const rows=await store.allMutations(),current=rows.find(x=>x.id===mutation.id);
+      if(!isCurrent())break;
       if(current?.localKnowledge){if(knowledgeSession){const proceed=await replayKnowledge(store,api,current.id,knowledgeSession);if(!proceed)break;}continue;}
       if(!current||current.state==='conflict'||queueBlocked(current,rows))continue;
       if(current.localEvent){try{await replayEvent(store,api,current.id);}catch(error){if(error.code!=='revision_conflict')break;}continue;}

@@ -2,8 +2,16 @@ import { responseCorrelation, SyncFailure, transportFailure } from './sync-failu
 
 // The browser lock orders cookie-setting login, legacy exchange and logout
 // inside a shared jar. SQLite coordinates independent jars and processes.
-function authWrite(send){
-  return globalThis.navigator?.locks ? navigator.locks.request('porter-auth-cookie',send) : send();
+export function authWrite(send, {locks=globalThis.navigator?.locks, lockMs=5000, networkMs=20000}={}) {
+  const run=()=>send(AbortSignal.timeout(networkMs));
+  if(!locks)return run();
+  const deadline=Date.now()+lockMs;
+  const signal=AbortSignal.timeout(lockMs);
+  return locks.request('porter-auth-cookie',{signal},()=>{
+    // A suspended waiter may resume before its active-time timer fires.
+    if(Date.now()>=deadline)throw new DOMException('Authentication coordination timed out','TimeoutError');
+    return run();
+  });
 }
 
 // A packet deadline stops this caller waiting without aborting a shared renewal.
@@ -44,7 +52,7 @@ export function sessionFetch({fetcher=fetch,onAuthenticationRequired=()=>{},onAu
     const renewalId=refresh?.id??crypto.randomUUID();
     headers['X-Porter-Renewal']=renewalId;
     onAuthentication({operation:'renewal',state:'renewing',renewalId,joined,trigger:phase??'request'});
-    refresh??=authWrite(()=>{check();return fetcher('/auth/refresh',{method:'POST',credentials:'same-origin',headers,signal:AbortSignal.timeout(20000)});}).finally(()=>{if(generation===epoch)refresh=null;});
+    refresh??=authWrite(signal=>{check();return fetcher('/auth/refresh',{method:'POST',credentials:'same-origin',headers,signal});}).finally(()=>{if(generation===epoch)refresh=null;});
     refresh.id=renewalId;
     let renewal;
     try{renewal=await waitForRenewal(refresh,options.signal);}
@@ -86,7 +94,7 @@ export function installSignIn({button,interactions,onClose,onSignedIn,onPostLogi
     dialog.addEventListener('close',()=>onClose(owner),{once:true});dialog.showModal();
     dialog.querySelector('form').onsubmit=async event=>{
       event.preventDefault();const form=event.currentTarget,submit=form.querySelector('button');submit.disabled=true;let accepted=false;
-      try{const response=await authWrite(()=>fetch('/auth/login',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify({email:form.elements.email.value.trim(),password:form.elements.password.value})}));
+      try{const response=await authWrite(signal=>fetch('/auth/login',{signal,method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify({email:form.elements.email.value.trim(),password:form.elements.password.value})}));
         form.elements.password.value='';
         onAuthentication({operation:'login',state:response.ok?'succeeded':'failed',...responseCorrelation(response)});
         if(!response.ok)throw new Error(response.status===429?'Please wait a few minutes and try again.':response.status===401?'Sign in failed. Check your Porter account and password.':'Sign-in service unavailable. Try again.');
@@ -94,7 +102,7 @@ export function installSignIn({button,interactions,onClose,onSignedIn,onPostLogi
       }catch(error){if(accepted)onPostLoginFailure();else dialog.querySelector('[role=status]').textContent=error.message;}finally{submit.disabled=false;}
     };
     dialog.querySelector('[data-logout]').onclick=async()=>{
-      try{const response=await authWrite(()=>fetch('/auth/logout',{method:'POST',credentials:'same-origin'}));if(!response.ok)throw new Error();onAuthentication({operation:'logout',state:'signed_out',...responseCorrelation(response)});await onDisconnected();button.textContent='Sign in';dialog.querySelector('[role=status]').textContent='Sync disconnected. Local travel data is still saved on this device.';}catch{dialog.querySelector('[role=status]').textContent='Connect to the internet to disconnect this session.';}
+      try{const response=await authWrite(signal=>fetch('/auth/logout',{signal,method:'POST',credentials:'same-origin'}));if(!response.ok)throw new Error();onAuthentication({operation:'logout',state:'signed_out',...responseCorrelation(response)});await onDisconnected();button.textContent='Sign in';dialog.querySelector('[role=status]').textContent='Sync disconnected. Local travel data is still saved on this device.';}catch{dialog.querySelector('[role=status]').textContent='Connect to the internet to disconnect this session.';}
     };
   };
 }
