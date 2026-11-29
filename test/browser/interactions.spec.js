@@ -48,6 +48,20 @@ test('Quick Actions survives activation and deferred background synchronization'
   await page.locator('#quick').tap();await expect(page.locator('#quick-dialog')).toBeVisible();
   await page.locator('#quick-dialog #close').tap();await navigateSurfaces(page);
 });
+test('an auth transition discards a deferred packet and preserves the active dialog',async({page,request})=>{
+  await hold(request);await page.locator('#refresh').tap();await waitForPacketRequest(request);
+  await page.locator('#quick').tap();await request.post('/__test/release');
+  await expect(page.locator('#status')).toHaveText('Update ready when you finish');
+  await page.evaluate(()=>{
+    const channel=new BroadcastChannel('porter-auth-change');
+    channel.postMessage('login');channel.close();
+  });
+  await expect(page.locator('#account')).toHaveText('Account');
+  await expect(page.locator('#quick-dialog')).toBeVisible();
+  await page.locator('#quick-dialog #close').tap();
+  await navigateSurfaces(page);
+  await expect(page.locator('#app h1')).toHaveText('Browser regression Trip');
+});
 test('current rendered controls work after background packet adoption',async({page,request})=>{
   await hold(request);await page.locator('#refresh').tap();await waitForPacketRequest(request);
   await request.post('/__test/release');

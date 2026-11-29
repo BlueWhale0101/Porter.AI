@@ -2,16 +2,24 @@ import { responseCorrelation, SyncFailure, transportFailure } from './sync-failu
 
 // The browser lock orders cookie-setting login, legacy exchange and logout
 // inside a shared jar. SQLite coordinates independent jars and processes.
-export function authWrite(send, {locks=globalThis.navigator?.locks, lockMs=5000, networkMs=20000}={}) {
+export async function authWrite(send, {locks=globalThis.navigator?.locks, lockMs=5000, networkMs=20000, onLockTimeout}={}) {
   const run=()=>send(AbortSignal.timeout(networkMs));
   if(!locks)return run();
   const deadline=Date.now()+lockMs;
   const signal=AbortSignal.timeout(lockMs);
-  return locks.request('porter-auth-cookie',{signal},()=>{
-    // A suspended waiter may resume before its active-time timer fires.
-    if(Date.now()>=deadline)throw new DOMException('Authentication coordination timed out','TimeoutError');
-    return run();
-  });
+  let acquired=false;
+  try{
+    return await locks.request('porter-auth-cookie',{signal},()=>{
+      // A suspended waiter may resume before its active-time timer fires.
+      if(Date.now()>=deadline)throw new DOMException('Authentication coordination timed out','TimeoutError');
+      acquired=true;
+      return run();
+    });
+  }catch(error){
+    if(!acquired && error.name==='TimeoutError' && onLockTimeout)
+      return onLockTimeout(AbortSignal.timeout(networkMs));
+    throw error;
+  }
 }
 
 // A packet deadline stops this caller waiting without aborting a shared renewal.
@@ -52,7 +60,13 @@ export function sessionFetch({fetcher=fetch,onAuthenticationRequired=()=>{},onAu
     const renewalId=refresh?.id??crypto.randomUUID();
     headers['X-Porter-Renewal']=renewalId;
     onAuthentication({operation:'renewal',state:'renewing',renewalId,joined,trigger:phase??'request'});
-    refresh??=authWrite(signal=>{check();return fetcher('/auth/refresh',{method:'POST',credentials:'same-origin',headers,signal});}).finally(()=>{if(generation===epoch)refresh=null;});
+    const renew=(path,signal)=>{
+      check();
+      return fetcher(path,{method:'POST',credentials:'same-origin',headers,signal});
+    };
+    refresh??=authWrite(signal=>renew('/auth/refresh',signal),{
+      onLockTimeout:signal=>renew('/auth/refresh-handle',signal),
+    }).finally(()=>{if(generation===epoch)refresh=null;});
     refresh.id=renewalId;
     let renewal;
     try{renewal=await waitForRenewal(refresh,options.signal);}

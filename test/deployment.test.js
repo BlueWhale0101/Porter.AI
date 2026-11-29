@@ -114,7 +114,9 @@ test('copied Porter handle renews once after suspension and both contexts honor 
  assert.equal((await renew()).status,503);
  unavailable=false;
  const clock=Date.now();store.clock=()=>clock+3000;
- const replies=await Promise.all([renew(),renew()]);
+ const legacy=await request('/auth/refresh-handle',{method:'POST',headers:{Origin:origin,Cookie:'__Host-porter-refresh=synthetic'}});
+ assert.equal(legacy.status,503);assert.equal(legacy.headers.has('set-cookie'),false);
+ const replies=await Promise.all([renew(),request('/auth/refresh-handle',{method:'POST',headers})]);
  assert.ok(replies.every(r=>r.ok && !r.headers.has('set-cookie')));
  assert.equal(rotations,2);
  assert.equal((await request('/client/trips',{headers})).status,200);

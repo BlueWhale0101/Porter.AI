@@ -8,7 +8,7 @@ import { correlationId } from '../client/sync-failure.js';
 
 function syncRoute(path) {
   if(path==='/auth/login')return 'login';
-  if(path==='/auth/refresh')return 'session_renewal';
+  if(path==='/auth/refresh'||path==='/auth/refresh-handle')return 'session_renewal';
   if(path==='/client/identity')return 'identity';
   if(/^\/client\/trips\/[^/]+\/packet$/.test(path))return 'trip_retrieval';
   if(/^\/client\/artifacts\/[^/]+\/[^/]+$/.test(path))return 'artifact_retrieval';

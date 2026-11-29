@@ -25,7 +25,7 @@ export function installAuth(app,config,{store,newClient=()=>providerClient(confi
     return {access:session.access_token,refresh:session.refresh_token,expires:1000*(session.expires_at??(Date.now()/1000+(session.expires_in??3600)))};
   };
   app.use('/auth',(_req,res,next)=>{res.set('Cache-Control','no-store');next();});
-  app.post(['/auth/login','/auth/refresh','/auth/logout'],async(req,res)=>{
+  app.post(['/auth/login','/auth/refresh','/auth/refresh-handle','/auth/logout'],async(req,res)=>{
     const jar=cookies(req);let handle=jar[HANDLE];
     res.locals.auth={hadHandle:Boolean(handle),hadLegacyRefresh:Boolean(jar[REFRESH])};
     try{
@@ -40,6 +40,9 @@ export function installAuth(app,config,{store,newClient=()=>providerClient(confi
         const next=store.issue(session);if(handle)store.revoke(handle);writeCookies(res,next);
       }else{
         const migrate=!handle;
+        // A held browser lock may belong to a suspended cookie writer.
+        // This endpoint may use an existing handle but must never set cookies.
+        if(migrate && req.path==='/auth/refresh-handle')throw new SessionError(503,'auth_dependency');
         if(migrate){if(!jar[REFRESH] || !(Date.now()<migrationUntil))throw rejected();limit();handle=store.issue({expires:0,refresh:jar[REFRESH]},jar[REFRESH]);}
         await store.renew(handle,async refresh=>unpack(await newClient().auth.refreshSession({refresh_token:refresh})),state=>{res.locals.auth.coordination=state;});
         if(migrate)writeCookies(res,handle);

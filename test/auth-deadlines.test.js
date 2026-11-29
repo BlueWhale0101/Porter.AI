@@ -16,3 +16,11 @@ test('a stalled authentication fetch has a separate deadline after acquiring the
   await assert.rejects(authWrite(signal=>delay(1000,null,{signal}).catch(()=>{throw signal.reason;}),{locks,networkMs:5}),{name:'TimeoutError'});
   assert.equal(released,true);
 });
+
+test('a suspended cookie writer permits only the explicitly read-only fallback',async()=>{
+  const locks={request:(_name,{signal})=>delay(1000,null,{signal}).catch(()=>{throw signal.reason;})};
+  const result=await authWrite(()=>assert.fail('cookie writer started'),{
+    locks,lockMs:5,onLockTimeout:signal=>signal.aborted?'expired':'handle-only',
+  });
+  assert.equal(result,'handle-only');
+});
