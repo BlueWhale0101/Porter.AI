@@ -120,3 +120,5 @@ button,a,input,select,textarea,summary,[role="button"]{touch-action:manipulation
 }
 /* The stamp floats above NEXT with an intentional visible gap. */
 .event.next .stamp{top:-46px}
+.masthead #sync-details{grid-column:1/-1;font-size:.8rem}
+#sync-details summary{width:fit-content;cursor:pointer}

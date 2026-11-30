@@ -1,3 +1,4 @@
+import {policy} from './sync-coordinator.js';
 import { SyncFailure, transportFailure } from './sync-failure.js';
 import { withoutDeletedEvents } from './deleted-events.js';
 import { replayEvent } from './event-mutations.js';
@@ -14,8 +15,16 @@ function withVerifiedSync(packet, previous) {
 
 export const packetCacheId=(tripId,perspectiveParticipantId=null)=>`${encodeURIComponent(tripId)}:perspective:${encodeURIComponent(perspectiveParticipantId??'everyone')}`;
 const transactionDone=transaction=>new Promise((resolve,reject)=>{transaction.oncomplete=()=>resolve();transaction.onerror=()=>reject(transaction.error);transaction.onabort=()=>reject(transaction.error);});
-export class MemoryStore {constructor(seed={}){this.packets=new Map(seed.packets);this.artifacts=new Map(seed.artifacts);this.mutations=seed.mutations??[];this.active=seed.active??(seed.activeTripId?{tripId:seed.activeTripId,perspectiveParticipantId:null}:null);this.tripIndex=new Map(seed.tripIndex);this.knowledgeAccount=seed.knowledgeAccount;this.knowledge=new Map(seed.knowledge);this.knowledgeQueries=new Map(seed.knowledgeQueries);this.deleted=new Set(seed.deleted);this.deletedEvents=new Map(seed.deletedEvents);}async getKnowledgeAccount(){return clone(this.knowledgeAccount??null);}async setKnowledgeAccount(value){this.knowledgeAccount=clone(value);}async knowledgeTransaction(owner,change){return memoryKnowledgeTransaction(this,owner,change);}async deletedEventIds(id){return this.deletedEvents.get(id)??[];}async removeEvents(id,ids){this.deletedEvents.set(id,[...new Set([...(await this.deletedEventIds(id)),...ids])]);for(const [key,row] of this.packets)if(row.packet?.trip.id===id)this.packets.set(key,{...row,packet:withoutDeletedEvents(row.packet,ids)});for(const [key,row] of this.artifacts)if(row.tripId===id&&ids.includes(row.eventId))this.artifacts.delete(key);this.mutations=this.mutations.filter(x=>x.localKnowledge||!ids.includes(x.arguments?.eventId)&&!ids.includes(x.result?.id));}async isTripDeleted(id){return this.deleted.has(id);}async removeTrip(id){this.deleted.add(id);this.deletedEvents.delete(id);for(const [key,row] of this.packets)if(row.tripId===id||row.packet?.trip?.id===id||key===id)this.packets.delete(key);for(const [key,row] of this.artifacts)if(row.tripId===id)this.artifacts.delete(key);this.mutations=this.mutations.filter(x=>x.localKnowledge||x.arguments?.tripId!==id);this.tripIndex.delete(id);if(this.active?.tripId===id)this.active=null;}async getPacket(tripId,perspectiveParticipantId=null){if(this.deleted.has(tripId))return null;const key=packetCacheId(tripId,perspectiveParticipantId),cached=this.packets.get(key);if(cached)return clone({...cached,packet:withoutDeletedEvents(cached.packet,this.deletedEvents.get(tripId)??[])});const legacy=perspectiveParticipantId==null?this.packets.get(tripId):null;if(!legacy)return null;const migrated={...legacy,id:key,tripId,perspectiveParticipantId:null};this.packets.set(key,clone(migrated));await this.upsertTripIndex(legacy.packet?.trip,{usable:Boolean(legacy.meta?.usable),...(legacy.meta?.lastSync?{lastSync:legacy.meta.lastSync}:{})});return clone(migrated);}async putPacket(tripId,value,perspectiveParticipantId=null){if(this.deleted.has(tripId))return;const key=packetCacheId(tripId,perspectiveParticipantId);this.packets.set(key,clone({id:key,tripId,perspectiveParticipantId,...withVerifiedSync(value,this.packets.get(key))}));await this.upsertTripIndex(value.packet?.trip,{usable:Boolean(value.meta?.usable),...(value.meta?.lastSync?{lastSync:value.meta.lastSync}:{})});}async putArtifact(value){if(this.deleted.has(value.tripId)||(this.deletedEvents.get(value.tripId)??[]).includes(value.eventId))return;this.artifacts.set(value.id,clone(value));}async getArtifacts(tripId){return clone([...this.artifacts.values()].filter(value=>!tripId||value.tripId===tripId));}async getActiveTrip(){return this.active?.tripId??null;}async getActiveSelection(){return clone(this.active);}async setActiveTrip(tripId,perspectiveParticipantId=null){if(this.deleted.has(tripId))return;this.active={tripId,perspectiveParticipantId};}async upsertTripIndex(trip,meta={}){if(!trip?.id||this.deleted.has(trip.id))return;this.tripIndex.set(trip.id,clone({...(this.tripIndex.get(trip.id)??{}),id:trip.id,title:trip.title,lifecycle:trip.lifecycle,revision:trip.revision,...(trip.ownerId?{ownerId:trip.ownerId}:{}),participants:trip.participants??[],...meta}));}async listTripIndex(){return clone([...this.tripIndex.values()]);}async commitCandidate(tripId,packet,artifacts,perspectiveParticipantId=null,activate=true,isCurrent=()=>true){if(this.deleted.has(tripId)||!isCurrent())return false;const removed=this.deletedEvents.get(tripId)??[];packet={...packet,packet:withoutDeletedEvents(packet.packet,removed)};const packets=new Map(this.packets),cache=new Map(this.artifacts);const key=packetCacheId(tripId,perspectiveParticipantId);packets.set(key,clone({id:key,tripId,perspectiveParticipantId,...withVerifiedSync(packet,packets.get(key))}));artifacts.filter(x=>!removed.includes(x.eventId)).forEach(x=>cache.set(x.id,clone(x)));this.packets=packets;this.artifacts=cache;await this.upsertTripIndex(packet.packet?.trip,{usable:true,...(packet.meta?.lastSync?{lastSync:packet.meta.lastSync}:{})});if(activate)this.active={tripId,perspectiveParticipantId};return true;}async enqueue(value){if(this.deleted.has(value.arguments?.tripId))throw new Error('Trip was deleted');this.mutations.push(clone({id:value.id??crypto.randomUUID(),createdAt:new Date().toISOString(),updatedAt:new Date().toISOString(),...value,sequence:Math.max(0,...this.mutations.map(x=>x.sequence??0))+1}));}async allMutations(){return clone(this.mutations).sort((a,b)=>(a.sequence??0)-(b.sequence??0));}async changeQueue(change){const rows=clone(this.mutations),result=change(rows);if(result?.arguments&&this.deleted.has(result.arguments.tripId))throw new Error('Trip was deleted');this.mutations=rows.filter(x=>x.localKnowledge||!this.deleted.has(x.arguments?.tripId));return clone(result);}async pending(){return clone(this.mutations).filter(x=>x.state!=='acknowledged'&&(!x.localKnowledge||x.state!=='resolved')).sort((a,b)=>(a.sequence??0)-(b.sequence??0));}async settleMutation(id,value=null){if(this.deleted.has(value?.arguments?.tripId))return;this.mutations=this.mutations.flatMap(x=>x.id===id?(value?[clone(value)]:[]):[x]);}async replaceQueue(values){this.mutations=clone(values);}}
+export class MemoryStore {async reserveSync(id){this.tickets??=new Map();const n=(this.tickets.get(id)??0)+1;this.tickets.set(id,n);return n;}constructor(seed={}){this.packets=new Map(seed.packets);this.artifacts=new Map(seed.artifacts);this.mutations=seed.mutations??[];this.active=seed.active??(seed.activeTripId?{tripId:seed.activeTripId,perspectiveParticipantId:null}:null);this.tripIndex=new Map(seed.tripIndex);this.knowledgeAccount=seed.knowledgeAccount;this.knowledge=new Map(seed.knowledge);this.knowledgeQueries=new Map(seed.knowledgeQueries);this.deleted=new Set(seed.deleted);this.deletedEvents=new Map(seed.deletedEvents);}async getKnowledgeAccount(){return clone(this.knowledgeAccount??null);}async setKnowledgeAccount(value){this.knowledgeAccount=clone(value);}async knowledgeTransaction(owner,change){return memoryKnowledgeTransaction(this,owner,change);}async deletedEventIds(id){return this.deletedEvents.get(id)??[];}async removeEvents(id,ids){this.deletedEvents.set(id,[...new Set([...(await this.deletedEventIds(id)),...ids])]);for(const [key,row] of this.packets)if(row.packet?.trip.id===id)this.packets.set(key,{...row,packet:withoutDeletedEvents(row.packet,ids)});for(const [key,row] of this.artifacts)if(row.tripId===id&&ids.includes(row.eventId))this.artifacts.delete(key);this.mutations=this.mutations.filter(x=>x.localKnowledge||!ids.includes(x.arguments?.eventId)&&!ids.includes(x.result?.id));}async isTripDeleted(id){return this.deleted.has(id);}async removeTrip(id){this.deleted.add(id);this.deletedEvents.delete(id);for(const [key,row] of this.packets)if(row.tripId===id||row.packet?.trip?.id===id||key===id)this.packets.delete(key);for(const [key,row] of this.artifacts)if(row.tripId===id)this.artifacts.delete(key);this.mutations=this.mutations.filter(x=>x.localKnowledge||x.arguments?.tripId!==id);this.tripIndex.delete(id);if(this.active?.tripId===id)this.active=null;}async getPacket(tripId,perspectiveParticipantId=null){if(this.deleted.has(tripId))return null;const key=packetCacheId(tripId,perspectiveParticipantId),cached=this.packets.get(key);if(cached)return clone({...cached,packet:withoutDeletedEvents(cached.packet,this.deletedEvents.get(tripId)??[])});const legacy=perspectiveParticipantId==null?this.packets.get(tripId):null;if(!legacy)return null;const migrated={...legacy,id:key,tripId,perspectiveParticipantId:null};this.packets.set(key,clone(migrated));await this.upsertTripIndex(legacy.packet?.trip,{usable:Boolean(legacy.meta?.usable),...(legacy.meta?.lastSync?{lastSync:legacy.meta.lastSync}:{})});return clone(migrated);}async putPacket(tripId,value,perspectiveParticipantId=null){if(this.deleted.has(tripId))return;const key=packetCacheId(tripId,perspectiveParticipantId);this.packets.set(key,clone({id:key,tripId,perspectiveParticipantId,...withVerifiedSync(value,this.packets.get(key))}));await this.upsertTripIndex(value.packet?.trip,{usable:Boolean(value.meta?.usable),...(value.meta?.lastSync?{lastSync:value.meta.lastSync}:{})});}async putArtifact(value){if(this.deleted.has(value.tripId)||(this.deletedEvents.get(value.tripId)??[]).includes(value.eventId))return;this.artifacts.set(value.id,clone(value));}async getArtifacts(tripId){return clone([...this.artifacts.values()].filter(value=>!tripId||value.tripId===tripId));}async getActiveTrip(){return this.active?.tripId??null;}async getActiveSelection(){return clone(this.active);}async setActiveTrip(tripId,perspectiveParticipantId=null){if(this.deleted.has(tripId))return;this.active={tripId,perspectiveParticipantId};}async upsertTripIndex(trip,meta={}){if(!trip?.id||this.deleted.has(trip.id))return;this.tripIndex.set(trip.id,clone({...(this.tripIndex.get(trip.id)??{}),id:trip.id,title:trip.title,lifecycle:trip.lifecycle,revision:trip.revision,...(trip.ownerId?{ownerId:trip.ownerId}:{}),participants:trip.participants??[],...meta}));}async listTripIndex(){return clone([...this.tripIndex.values()]);}async commitCandidate(tripId,packet,artifacts,perspectiveParticipantId=null,activate=true,isCurrent=()=>true){if(this.deleted.has(tripId)||!isCurrent()||(packet.meta?.ticket&&this.tickets.get(tripId)!==packet.meta.ticket))return false;const removed=this.deletedEvents.get(tripId)??[];packet={...packet,packet:withoutDeletedEvents(packet.packet,removed)};const packets=new Map(this.packets),cache=new Map(this.artifacts);const key=packetCacheId(tripId,perspectiveParticipantId);packets.set(key,clone({id:key,tripId,perspectiveParticipantId,...withVerifiedSync(packet,packets.get(key))}));artifacts.filter(x=>!removed.includes(x.eventId)).forEach(x=>cache.set(x.id,clone(x)));this.packets=packets;this.artifacts=cache;await this.upsertTripIndex(packet.packet?.trip,{usable:true,...(packet.meta?.lastSync?{lastSync:packet.meta.lastSync}:{})});if(activate)this.active={tripId,perspectiveParticipantId};return true;}async enqueue(value){if(this.deleted.has(value.arguments?.tripId))throw new Error('Trip was deleted');this.mutations.push(clone({id:value.id??crypto.randomUUID(),createdAt:new Date().toISOString(),updatedAt:new Date().toISOString(),...value,sequence:Math.max(0,...this.mutations.map(x=>x.sequence??0))+1}));}async allMutations(){return clone(this.mutations).sort((a,b)=>(a.sequence??0)-(b.sequence??0));}async changeQueue(change){const rows=clone(this.mutations),result=change(rows);if(result?.arguments&&this.deleted.has(result.arguments.tripId))throw new Error('Trip was deleted');this.mutations=rows.filter(x=>x.localKnowledge||!this.deleted.has(x.arguments?.tripId));return clone(result);}async pending(){return clone(this.mutations).filter(x=>x.state!=='acknowledged'&&(!x.localKnowledge||x.state!=='resolved')).sort((a,b)=>(a.sequence??0)-(b.sequence??0));}async settleMutation(id,value=null){if(this.deleted.has(value?.arguments?.tripId))return;this.mutations=this.mutations.flatMap(x=>x.id===id?(value?[clone(value)]:[]):[x]);}async replaceQueue(values){this.mutations=clone(values);}}
 export class IndexedDbStore {constructor(db='porter-v0'){this.db=db;}async #db(){return new Promise((resolve,reject)=>{const request=indexedDB.open(this.db,4);request.onupgradeneeded=()=>{['packets','artifacts','mutations','settings','tripIndex','knowledge','knowledgeQueries'].forEach(name=>{if(!request.result.objectStoreNames.contains(name))request.result.createObjectStore(name,{keyPath:'id'});});['mutations','knowledge','knowledgeQueries'].forEach(name=>{const table=request.transaction.objectStore(name);if(!table.indexNames.contains('ownerId'))table.createIndex('ownerId','ownerId');});};request.onblocked=()=>reject(new Error('Close other Porter windows to upgrade local data'));request.onsuccess=()=>{request.result.onversionchange=()=>request.result.close();resolve(request.result);};request.onerror=()=>reject(request.error);});}async isTripDeleted(id){return Boolean(await this.#op('settings','readonly',s=>s.get('deletedTrip:'+id)));}
+async updateSetting(id,change){
+  const db=await this.#db(),tx=db.transaction('settings','readwrite'),done=transactionDone(tx),settings=tx.objectStore('settings');
+  let value;const r=settings.get(id);r.onsuccess=()=>{value=change(r.result?.value);settings.put({id,value});};
+  try{await done;return value;}finally{db.close();}
+}
+reserveSync(id){return this.updateSetting('syncTicket:'+id,n=>(n??0)+1);}
+recordSync(entry){return this.updateSetting('syncHistory',rows=>[...(rows??[]).filter(r=>r.id!==entry.id).slice(-19),entry]);}
+async syncHistory(){return (await this.#op('settings','readonly',s=>s.get('syncHistory')))?.value??[];}
 async deletedEventIds(id){return (await this.#op('settings','readonly',s=>s.get('deletedEvents:'+id)))?.eventIds??[];}
 async removeEvents(id,ids){const db=await this.#db(),tx=db.transaction(['settings','packets','artifacts','mutations'],'readwrite'),done=transactionDone(tx),settings=tx.objectStore('settings'),r=settings.get('deletedEvents:'+id);r.onsuccess=()=>settings.put({id:'deletedEvents:'+id,eventIds:[...new Set([...(r.result?.eventIds??[]),...ids])]});for(const name of ['packets','artifacts','mutations']){const table=tx.objectStore(name),request=table.getAll();request.onsuccess=()=>{for(const row of request.result){if(name==='packets'&&row.packet?.trip.id===id)table.put({...row,packet:withoutDeletedEvents(row.packet,ids)});else if(name==='artifacts'&&row.tripId===id&&ids.includes(row.eventId)||name==='mutations'&&!row.localKnowledge&&(ids.includes(row.arguments?.eventId)||ids.includes(row.result?.id)))table.delete(row.id);}};}try{await done;}finally{db.close();}}
 async #tripWrite(names,id,write){
@@ -35,13 +44,22 @@ async #op(name,mode,operation){const db=await this.#db();return new Promise((res
   await this.#tripWrite(['packets','artifacts','tripIndex'],tripId,(tx,removed)=>{
     if(!isCurrent())return;
     const id=packetCacheId(tripId,perspectiveParticipantId),packets=tx.objectStore('packets');
+    const ticket=tx.objectStore('settings').get('syncTicket:'+tripId);
     const previous=packets.get(id);
     previous.onsuccess=()=>{
-      if(!isCurrent())return;
+      if(!isCurrent()||value.meta?.ticket&&ticket.result?.value!==value.meta.ticket)return;
       const packet=withVerifiedSync({...value,packet:withoutDeletedEvents(value.packet,removed)},previous.result);
       packets.put({id,tripId,perspectiveParticipantId,...packet});
       const cache=tx.objectStore('artifacts');
-      artifacts.filter(item=>!removed.includes(item.eventId)).forEach(item=>cache.put(item));
+      for(const item of artifacts.filter(item=>!removed.includes(item.eventId))){
+        const old=cache.get(item.id);
+        old.onsuccess=()=>{
+          const prev=old.result;
+          if(prev?.state==='verified'&&(prev.version!==item.version||prev.checksum!==item.checksum))
+            cache.put({...prev,baseId:prev.id,id:JSON.stringify([prev.id,prev.version,prev.checksum])});
+          cache.put(item);
+        };
+      }
       if(activate)tx.objectStore('settings').put({id:'activeTrip',tripId,perspectiveParticipantId});
       const trip=packet.packet?.trip;
       if(trip){
@@ -72,16 +90,18 @@ export function validatePacket(packet) {
 }
 export async function checksum(data){const bytes=data instanceof ArrayBuffer?data:data.buffer.slice(data.byteOffset??0,(data.byteOffset??0)+(data.byteLength??data.length));const digest=await crypto.subtle.digest('SHA-256',bytes);return [...new Uint8Array(digest)].map(x=>x.toString(16).padStart(2,'0')).join('');}
 export const artifactCacheId=(tripId,eventId,artifactId)=>[tripId,eventId,artifactId].map(encodeURIComponent).join(':');
-const matchingArtifact=(tripId,manifest,cache)=>cache.find(item=>item.id===artifactCacheId(tripId,manifest.eventId,manifest.id)&&item.state==='verified'&&(!manifest.version||item.version===manifest.version)&&(!manifest.checksum||item.checksum===manifest.checksum));
+export const matchingArtifact=(tripId,manifest,cache)=>cache.find(item=>(item.baseId??item.id)===artifactCacheId(tripId,manifest.eventId,manifest.id)&&item.state==='verified'&&(!manifest.version||item.version===manifest.version)&&(!manifest.checksum||item.checksum===manifest.checksum));
 export function readiness(packet,artifacts){const manifest=packet.artifactManifest??[];let ready=0,external=0;for(const access of packet.access??[]){if(access.status==='external_dynamic'){external++;continue;}if((access.artifactIds??[]).some(id=>matchingArtifact(packet.trip.id,manifest.find(item=>item.id===id&&item.eventId===access.eventId)??{id,eventId:access.eventId},artifacts)))ready++;}const required=(packet.access??[]).filter(x=>x.status!=='external_dynamic').length;return {required,ready,external,missing:required-ready,state:ready===required?'ready_offline':ready?'partially_ready':'missing'};}
 export async function syncPacket({
   store,api,tripId,perspectiveParticipantId=null,fetchArtifact,preserveOnFailure=true,
-  onPhase=()=>{},isCurrent=()=>true,attempt,
+  onPhase=()=>{},isCurrent=()=>true,attempt,signal,beforePacket,
 }){
   let phase='cache_read',previous;
   const controller=new AbortController();
-  const timer=setTimeout(()=>controller.abort(new SyncFailure(phase,'network','timeout')),30000);
-  timer.unref?.();
+  let timer;
+  const budget=ms=>{clearTimeout(timer);timer=setTimeout(()=>controller.abort(new SyncFailure(phase,'network','timeout')),ms);timer.unref?.();};
+  const cancel=()=>controller.abort(new SyncFailure(phase,'cancelled','superseded'));
+  signal?.addEventListener('abort',cancel,{once:true});if(signal?.aborted)cancel();
   const setPhase=value=>{phase=value;if(attempt)attempt.phase=value;};
   const requireCurrent=()=>{
     if(!isCurrent())throw new SyncFailure(phase,'cancelled','superseded');
@@ -91,16 +111,24 @@ export async function syncPacket({
   try{
     if(preserveOnFailure)previous=await store.getPacket(tripId,perspectiveParticipantId);
     requireCurrent();
-    setPhase('trip_retrieval');
+    const ticket=await store.reserveSync(tripId);
+    if(beforePacket){setPhase('mutation_replay');await beforePacket();requireCurrent();}
+    budget(policy.packet);setPhase('trip_retrieval');
     onPhase('Loading trip');
     const candidate=await api.packet(tripId,perspectiveParticipantId,options);
+    requireCurrent();setPhase('candidate_validation');
     try{validatePacket(candidate);}catch{throw new SyncFailure(phase,'trip','invalid_packet');}
     if(candidate.trip.id!==tripId||(candidate.perspectiveParticipantId??null)!==perspectiveParticipantId){
       throw new SyncFailure(phase,'trip','invalid_packet');
     }
     onPhase('Preparing offline access');
-    const staged=[];
-    for(const artifact of (candidate.artifactManifest??[]).filter(item=>item.offlineRequired)){
+    const staged=[],required=(candidate.artifactManifest??[]).filter(a=>a.offlineRequired);
+    setPhase('cache_read');const existing=required.length?await store.getArtifacts(tripId):[];
+    if(attempt)attempt.artifacts={reused:0,retrieved:0,verified:0};
+    for(const artifact of required){
+      const found=matchingArtifact(tripId,artifact,existing);
+      if(found?.data&&(artifact.version||artifact.checksum)){if(attempt)attempt.artifacts.reused++;continue;}
+      budget(policy.artifact);if(attempt)attempt.artifacts.retrieved++;
       setPhase('artifact_retrieval');
       requireCurrent();
       const bytes=await fetchArtifact(artifact,options);
@@ -109,6 +137,7 @@ export async function syncPacket({
       if(artifact.version&&bytes.version!==artifact.version)throw new SyncFailure(phase,'artifact','artifact_version');
       const digest=await checksum(bytes.data);
       if(artifact.checksum&&digest!==artifact.checksum)throw new SyncFailure(phase,'artifact','artifact_checksum');
+      if(attempt)attempt.artifacts.verified++;
       staged.push({id:artifactCacheId(tripId,artifact.eventId,artifact.id),tripId,eventId:artifact.eventId,
         artifactId:artifact.id,state:'verified',version:bytes.version??artifact.version,checksum:digest,
         mediaType:artifact.mediaType,data:bytes.data});
@@ -118,9 +147,10 @@ export async function syncPacket({
     clearTimeout(timer);
     const lastSync=new Date().toISOString();
     const committed=await store.commitCandidate(tripId,{
-      packet:candidate,meta:{revision:candidate.revision,generatedAt:candidate.generatedAt,lastSync,lastVerifiedSync:lastSync,usable:true},
+      packet:candidate,meta:{ticket,revision:candidate.revision,generatedAt:candidate.generatedAt,lastSync,lastVerifiedSync:lastSync,usable:true},
     },staged,perspectiveParticipantId,true,isCurrent);
     if(committed===false||!isCurrent())throw new SyncFailure(phase,'cancelled','superseded');
+    if(attempt){attempt.committedAt=lastSync;attempt.sourceRevision=candidate.revision;attempt.projectionVersion=candidate.projectionInput?.version??null;}
     return candidate;
   }catch(error){
     if(!isCurrent())throw new SyncFailure(phase,'cancelled','superseded');
@@ -134,18 +164,25 @@ export async function syncPacket({
     }
     if(previous&&preserveOnFailure&&failure.category!=='cancelled')return previous.packet;
     throw failure;
-  }finally{clearTimeout(timer);}
+  }finally{clearTimeout(timer);signal?.removeEventListener('abort',cancel);}
 }
 const replays=new WeakMap();
-export function replayQueue(store,api,knowledgeSession=null,isCurrent=()=>true){
+export function replayQueue(store,api,knowledgeSession=null,isCurrent=()=>true,tripId=null){
   if(replays.has(store))return replays.get(store);
   const perform=async()=>{
     for(const mutation of (await store.allMutations()).filter(x=>x.state!=='acknowledged'||x.localKnowledge&&!x.reconciled)){
       const rows=await store.allMutations(),current=rows.find(x=>x.id===mutation.id);
       if(!isCurrent())break;
+      if(tripId&&current?.arguments?.tripId&&current.arguments.tripId!==tripId)continue;
       if(current?.localKnowledge){if(knowledgeSession){const proceed=await replayKnowledge(store,api,current.id,knowledgeSession);if(!proceed)break;}continue;}
       if(!current||current.state==='conflict'||queueBlocked(current,rows))continue;
       if(current.localEvent){try{await replayEvent(store,api,current.id);}catch(error){if(error.code!=='revision_conflict')break;}continue;}
+      if(current.operation==='createKnowledge'){
+        if(!current.keyedCreate&&(current.attempted||current.error)){
+          await store.settleMutation(current.id,{...current,state:'conflict',error:'Earlier creation needs review'});continue;
+        }
+        mutation.keyedCreate=true;mutation.attempted=true;await store.settleMutation(mutation.id,mutation);
+      }
       try{const result=await api.mutate(parkingMutation(mutation));
         const parking=['setCurrentParking','clearCurrentParking'].includes(mutation.operation);
         await store.settleMutation(mutation.id,parking?{...mutation,state:'acknowledged',result}:null);}
@@ -164,7 +201,7 @@ export function createSyncAttempt(){
 
 export async function startLocalFirst({
   store,tripId,perspectiveParticipantId,api,render,canAdopt=()=>true,onDeferred=()=>{},onHydration=()=>{},
-  isCurrent=()=>true,trace=new PerformanceTrace(),attempt=createSyncAttempt(),
+  beforePacket,signal,isCurrent=()=>true,trace=new PerformanceTrace(),attempt=createSyncAttempt(),
 }){
   trace.mark('app_start');
   trace.mark('shell_painted');
@@ -218,7 +255,7 @@ export async function startLocalFirst({
   trace.mark('background_sync_start');
   const sync=syncPacket({
     store,api,tripId:selectedTripId,perspectiveParticipantId:selectedPerspective,fetchArtifact:api.artifact,
-    preserveOnFailure:false,isCurrent,attempt,onPhase:phase=>{if(hydrating)onHydration(phase,trace);},
+    preserveOnFailure:false,beforePacket,signal,isCurrent,attempt,onPhase:phase=>{if(hydrating)onHydration(phase,trace);},
   }).then(async packet=>{
     attempt.phase='adoption';
     if(!isCurrent())return failed(new SyncFailure('adoption','cancelled','superseded'));
@@ -226,13 +263,13 @@ export async function startLocalFirst({
       if(canAdopt()){
         await render(packet,{local:false,synchronized:true,trace});
         if(hydrating){trace.markFirst('first_useful_render');trace.markFirst('critical_actions_interactive');}
-      }else onDeferred(packet);
+      }else {attempt.adoption='deferred';onDeferred(packet);}
     }catch{
       return failed(new SyncFailure('adoption','persistence','adoption_failed'));
     }
     if(!isCurrent())return failed(new SyncFailure('adoption','cancelled','superseded'));
     if(hydrating)trace.mark('first_remote_hydration_complete');
-    attempt.state='succeeded';
+    attempt.adoption??='adopted';attempt.state='succeeded';
     attempt.phase='complete';
     return {ok:true,packet};
   },failed).finally(()=>{

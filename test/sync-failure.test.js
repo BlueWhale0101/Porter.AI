@@ -48,7 +48,8 @@ test('failed artifact, ambiguous Trip 404 and transport attempts retain verified
     },
   ];
   for(const {api,phase,category,code} of failures){
-    const attempt=await run(store,api);
+    const changed={...packet,artifactManifest:[{...artifact,id:'changed'}]};
+    const attempt=await run(store,{...api,packet:api.packet===success.packet?async()=>changed:api.packet});
     const outcome=await attempt.sync;
     const report=await snapshot(store,attempt);
     assert.equal(outcome.ok,false);

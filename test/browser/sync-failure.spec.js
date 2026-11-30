@@ -18,6 +18,12 @@ test('failed sync keeps the Trip, ticket and queued edit after sign-in and recov
 
   const requestId='11111111-1111-4111-8111-111111111112';
   const artifactRoute='**/client/artifacts/**';
+  const changed=async route=>{
+    const response=await route.fetch(),packet=await response.json();
+    for(const artifact of packet.artifactManifest)artifact.version='changed';
+    await route.fulfill({response,json:packet});
+  };
+  await page.route('**/client/trips/*/packet',changed);
   await page.route(artifactRoute,route=>route.fulfill({
     status:404,json:{code:'not_found',message:'private artifact path'},
     headers:{'X-Request-ID':requestId},
@@ -63,6 +69,7 @@ test('failed sync keeps the Trip, ticket and queued edit after sign-in and recov
   await expect(status).toContainText('required offline artifact');
   expect((await diagnostics(page)).pendingMutations).toBe(1);
   await page.unroute(artifactRoute);
+  await page.unroute('**/client/trips/*/packet',changed);
   const packetRoute='**/client/trips/*/packet';
   await page.route(packetRoute,route=>route.fulfill({status:404,json:{code:'not_found'}}));
   await page.locator('#refresh').tap();
