@@ -57,3 +57,15 @@ test('Retry-After accepts HTTP dates and integer seconds and bounds malformed in
   assert.equal(retryAfterSeconds('900',now),900);
   for(const value of [null,'','-1','2.5','n/a'])assert.equal(retryAfterSeconds(value,now),300);
 });
+
+test('transient backoff and rejected authentication have different wake conditions',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  let calls=0;
+  const results=[{category:'network'},{code:'authentication_failed'}];
+  const c=new Coordinator(async()=>{const failure=results[calls++];return {ok:!failure,failure};});
+  await c.request({},'manual');
+  await c.request({},'foreground');assert.equal(calls,1);
+  await c.request({},'manual');assert.equal(calls,2);
+  for(const trigger of ['mutation','foreground','restore','online'])await c.request({},trigger);
+  assert.equal(calls,2);await c.request({},'recovered');assert.equal(calls,3);
+});

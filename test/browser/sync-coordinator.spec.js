@@ -25,3 +25,19 @@ test('fresh wakes skip work and stale restoration shares its packet request with
   await expect(page.locator('#app h1')).toHaveText('Updated regression Trip');
   expect(packets).toBe(2);expect(downloads).toBe(initial);
 });
+
+test('429 persists across same-origin pages while cached Journey remains usable',async({page,context,request})=>{
+  const {tripId}=await(await request.post('/__test/reset')).json();
+  await context.addCookies([{name:'browser-regression-access',value:'browser-regression',url:'http://localhost:4178',httpOnly:true}]);
+  const url='/?porter-diagnostics=1#'+tripId;
+  await page.goto(url);await expect(page.locator('#status')).toHaveText('Sync complete');
+  let limited=0;
+  await context.route('**/client/trips/*/packet',route=>{limited++;return route.fulfill({status:429,headers:{'Retry-After':'300'}});});
+  await page.locator('#refresh').tap();
+  await expect(page.locator('#status')).toContainText('rate limited');
+  const sibling=await context.newPage();await sibling.goto(url);
+  await expect(sibling.locator('#app h1')).toHaveText('Browser regression Trip');
+  await sibling.locator('#sync-details summary').tap();
+  await expect(sibling.locator('#sync-details p')).toContainText('Sync deferred');
+  await sibling.locator('#refresh').tap();expect(limited).toBe(1);
+});

@@ -1,3 +1,4 @@
+import {retryAfterSeconds} from './sync-coordinator.js';
 import { responseCorrelation, SyncFailure, transportFailure } from './sync-failure.js';
 
 // The browser lock orders cookie-setting login, legacy exchange and logout
@@ -84,7 +85,7 @@ export function sessionFetch({fetcher=fetch,onAuthenticationRequired=()=>{},onAu
     const definitive=renewal.status===401 && (await renewal.clone().json().catch(()=>null))?.code==='session_rejected';
     check();
     const code=definitive?'authentication_failed':renewal.status===429?'auth_rate_limited':'auth_dependency';
-    if(renewal.status===429)cooldown=Date.now()+1000*Math.min(300,Math.max(1,Number(renewal.headers.get('Retry-After'))||1));
+    if(renewal.status===429)cooldown=Date.now()+1000*retryAfterSeconds(renewal.headers.get('Retry-After'));
     onAuthentication({operation:'renewal',state:renewal.ok?'succeeded':'failed',outcome:renewal.ok?'authenticated':code,renewalId,joined,retryAfterSeconds:renewal.status===429?Math.ceil((cooldown-Date.now())/1000):null,...correlation});
     if(attempt)attempt.requests.session_renewal=correlation;
     if(renewal.ok)response=await send();
