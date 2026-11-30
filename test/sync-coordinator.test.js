@@ -69,3 +69,46 @@ test('transient backoff and rejected authentication have different wake conditio
   for(const trigger of ['mutation','foreground','restore','online'])await c.request({},trigger);
   assert.equal(calls,2);await c.request({},'recovered');assert.equal(calls,3);
 });
+
+test('final 429 retains queued work until manual Sync starts a bounded sequence after the deadline',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  globalThis.indexedDB=indexedDB;
+  const db=new IndexedDbStore(crypto.randomUUID());
+  const {replayQueue}=await import('../client/core.js');
+  let now=0,release,accepted=false,writes=0;
+  const calls=[];
+  const limited={ok:false,failure:{status:429,retryAfterSeconds:60}};
+  const c=new Coordinator(async(_scope,_trigger,_signal,ordinal)=>{
+    calls.push(ordinal);
+    if(calls.length===3)await new Promise(r=>release=r);
+    if(!accepted)return limited;
+    await replayQueue(db,{mutate:async()=>{writes++;}});return {ok:true};
+  },()=>true,()=>now);
+  const tick=ms=>{now+=ms;t.mock.timers.tick(ms);};
+  await c.request({},'startup');
+  tick(60000);await c.active.promise;
+  tick(60000);await Promise.resolve();
+  await db.enqueue({id:'durable',operation:'createKnowledge',arguments:{tripId:'t'}});
+  const joined=c.request({},'mutation');release();await joined;
+  for(const trigger of ['mutation','restore','online','foreground','recovered','mutation'])await c.request({},trigger);
+  tick(600000);await Promise.resolve();
+  assert.deepEqual(calls,[0,1,2]);assert.equal((await db.pending()).length,1);
+  await c.request({},'manual');assert.deepEqual(calls,[0,1,2,0]);
+  accepted=true;
+  await c.request({},'explicit_retry');await c.request({},'mutation');
+  tick(59999);assert.equal(calls.length,4);
+  tick(1);await c.active.promise;
+  assert.deepEqual(calls,[0,1,2,0,0]);assert.equal(writes,1);assert.equal((await db.pending()).length,0);
+  assert.equal(c.last.ok,true);await c.request({},'foreground');assert.equal(calls.length,5);
+});
+
+test('a sleeping timer preserves its ordinal and switching scope cancels its successor',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  let now=0,visible=true;const calls=[];
+  const c=new Coordinator(async(s,_t,_signal,n)=>{calls.push([s.id,n]);return s.id==='b'?{ok:true}:{ok:false,failure:{category:'network'}};},()=>visible,()=>now);
+  await c.request({id:'a'},'manual');visible=false;now+=5000;t.mock.timers.tick(5000);
+  await c.request({id:'a'},'restore');assert.equal(calls.length,1);
+  visible=true;await c.request({id:'a'},'online');await c.request({id:'b'},'selection');
+  now+=30000;t.mock.timers.tick(30000);await Promise.resolve();
+  assert.deepEqual(calls,[['a',0],['a',1],['b',0]]);
+});

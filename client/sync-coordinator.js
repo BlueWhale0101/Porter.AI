@@ -8,51 +8,74 @@ export function retryAfterSeconds(raw,now=Date.now()){
   return 300;
 }
 export class Coordinator{
-  constructor(execute,available=()=>true,now=()=>Date.now()){Object.assign(this,{execute,available,now});}
-  invalidate(){this.active?.controller.abort();this.active=null;this.last=null;clearTimeout(this.timer);}
-  resumeAt(scope,until,retry){
-    clearTimeout(this.timer);
-    this.timer=setTimeout(()=>{
-      if(this.now()<until)this.resumeAt(scope,until,retry);
-      else if(this.available())this.request(scope,'retry',retry);
-    },Math.min(2147483647,Math.max(1,until-this.now())));
+  constructor(execute,available=()=>true,now=()=>Date.now()){
+    Object.assign(this,{execute,available,now});
   }
-  request(scope,trigger,retry=0){
+  invalidate(){
+    clearTimeout(this.timer);
+    this.active?.controller.abort();
+    this.active=null;this.sequence=null;this.last=null;
+  }
+  #schedule(sequence){
+    clearTimeout(this.timer);
+    if(this.sequence!==sequence||sequence.next>policy.retries.length||!this.available())return;
+    const due=Math.max(sequence.due,this.rateUntil??0);
+    this.timer=setTimeout(()=>{
+      if(this.sequence!==sequence||!this.available())return;
+      if(this.now()<due)this.#schedule(sequence);
+      else this.request(sequence.scope,'retry');
+    },Math.min(2147483647,Math.max(1,due-this.now())));
+  }
+  request(scope,trigger){
     const key=JSON.stringify([scope.id,scope.perspective??null,scope.view,scope.authGeneration]);
     if(this.active?.key===key){
       if(trigger==='mutation')this.active.dirty=true;
       return this.active.promise;
     }
-    if(this.active)this.invalidate();
-    if(this.last?.blocked&&!['signin','recovered','manual','startup','selection'].includes(trigger))return Promise.resolve(false);
-    if(this.rateUntil>this.now()&&!['startup','selection'].includes(trigger)){
-      this.resumeAt(scope,this.rateUntil,this.rateRetry??1);
-      return Promise.resolve(false);
+    if(this.sequence&&this.sequence.key!==key)this.invalidate();
+    const manual=['manual','explicit_retry'].includes(trigger);
+    const passive=['foreground','restore','online','recovered'].includes(trigger);
+    if(passive&&!this.available())return Promise.resolve(false);
+    if(this.last?.blocked&&!manual&&!['signin','recovered'].includes(trigger))return Promise.resolve(false);
+    if(this.last?.terminal&&passive&&trigger!=='recovered')return Promise.resolve(false);
+    if(this.last?.ok&&passive&&this.now()<this.last.until)return Promise.resolve(true);
+    let seq=this.sequence;
+    if(!seq||manual||seq.done||trigger==='signin'||(this.last?.blocked&&trigger==='recovered')){
+      seq=this.sequence={key,scope,next:0,due:0};
+      this.last=null;
+      clearTimeout(this.timer);
     }
-    if(['foreground','restore','online','recovered'].includes(trigger)){
-      if(!this.available())return Promise.resolve(false);
-      if(this.last?.key===key && trigger!=='recovered' && (this.last.blocked||this.now()<this.last.until))return Promise.resolve(this.last.ok);
+    if(seq.next>policy.retries.length)return Promise.resolve(false);
+    // Startup and selection still need local rendering. The persistent fetch
+    // gate enforces the shared deadline before any protected network call.
+    const localPaint=seq.next===0&&['startup','selection'].includes(trigger);
+    const waitForBackoff=passive&&trigger!=='online'&&trigger!=='recovered';
+    if(!localPaint&&(this.now()<(this.rateUntil??0)||(waitForBackoff&&this.now()<seq.due))){
+      this.#schedule(seq);return Promise.resolve(false);
     }
     clearTimeout(this.timer);
-    const flight={key,controller:new AbortController()};
+    const retry=seq.next,flight={key,controller:new AbortController()};
     this.active=flight;
     flight.promise=Promise.resolve().then(async()=>{
       if(this.active!==flight)return false;
       const {ok,failure}=await this.execute(scope,trigger,flight.controller.signal,retry);
       if(this.active!==flight)return false;
+      const now=this.now();
       const transient=failure?.category==='network'||failure?.status>=500||failure?.status===429||failure?.code==='auth_dependency';
-      const delay=transient&&retry<policy.retries.length?Math.max(policy.retries[retry],failure.status===429?(failure.retryAfterSeconds??300)*1000:0):0;
-      if(failure?.status===429){
-        this.rateUntil=Math.max(this.rateUntil??0,this.now()+1000*(failure.retryAfterSeconds??300));
-        this.rateRetry=retry+1;
+      if(failure?.status===429)this.rateUntil=Math.max(this.rateUntil??0,now+1000*(failure.retryAfterSeconds??300));
+      this.last={key,ok,terminal:!ok&&!transient,blocked:failure?.code==='authentication_failed',until:ok?now+policy.fresh:now};
+      seq.done=!transient;
+      if(transient){
+        seq.next=retry+1;
+        seq.due=now+(policy.retries[retry]??0);
+        this.last.exhausted=seq.next>policy.retries.length;
+        this.#schedule(seq);
       }
-      this.last={key,ok,blocked:failure?.code==='authentication_failed',until:this.now()+(ok?policy.fresh:delay)};
-      if(delay&&this.available())this.resumeAt(scope,this.now()+delay,retry+1);
       return ok;
     }).finally(()=>{
       if(this.active!==flight)return;
       this.active=null;
-      if(flight.dirty&&this.available()&&!this.last?.blocked)this.request(scope,'mutation');
+      if(flight.dirty&&this.last?.ok&&this.available())this.request(scope,'mutation');
     });
     return flight.promise;
   }
