@@ -75,7 +75,7 @@ export class Coordinator{
     }).finally(()=>{
       if(this.active!==flight)return;
       this.active=null;
-      if(flight.dirty&&this.last?.ok&&this.available())this.request(scope,'mutation');
+      if(flight.dirty&&this.available()&&(this.last?.ok||(!seq.done&&!this.last?.exhausted)))this.request(scope,'mutation');
     });
     return flight.promise;
   }

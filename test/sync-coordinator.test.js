@@ -112,3 +112,16 @@ test('a sleeping timer preserves its ordinal and switching scope cancels its suc
   now+=30000;t.mock.timers.tick(30000);await Promise.resolve();
   assert.deepEqual(calls,[['a',0],['a',1],['b',0]]);
 });
+
+test('an edit joining mutation replay uses the next permitted pass immediately',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  let finish;const calls=[];
+  const c=new Coordinator(async(_scope,_trigger,_signal,ordinal)=>{
+    calls.push(ordinal);
+    if(ordinal===0){await new Promise(resolve=>finish=resolve);return {ok:false,failure:{category:'network'}};}
+    return {ok:true};
+  });
+  const first=c.request({},'mutation');await Promise.resolve();
+  assert.equal(c.request({},'mutation'),first);finish();await first;await c.active?.promise;
+  t.mock.timers.tick(30000);assert.deepEqual(calls,[0,1]);assert.equal(c.last.ok,true);
+});
