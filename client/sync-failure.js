@@ -1,5 +1,6 @@
 const messages = {
   authentication_failed: 'Sign in to synchronize.',
+  rate_limited:'Service rate limited. Sync will retry later.',
   auth_rate_limited:'Authentication is rate limited. Try again later.',
   auth_dependency:'Authentication service temporarily unavailable.',
   renewal_failed: 'Session renewal failed. Try Sync again.',
@@ -38,7 +39,7 @@ export class SyncFailure extends Error {
 
   summary() {
     const { phase, category, code, message, status, requestId } = this;
-    return { phase, category, code, message, status, requestId };
+    return { phase, category, code, message, status, requestId,...(this.retryAfterSeconds?{retryAfterSeconds:this.retryAfterSeconds}:{}) };
   }
 }
 

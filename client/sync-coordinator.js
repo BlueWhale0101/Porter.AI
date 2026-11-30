@@ -1,9 +1,9 @@
 export const policy={fresh:300000,retries:[5000,30000],packet:30000,artifact:45000};
 export class Coordinator{
-  constructor(execute,available=()=>true,now=Date.now){Object.assign(this,{execute,available,now});}
+  constructor(execute,available=()=>true,now=()=>Date.now()){Object.assign(this,{execute,available,now});}
   invalidate(){this.active?.controller.abort();this.active=null;this.last=null;clearTimeout(this.timer);}
   request(scope,trigger,retry=0){
-    const key=JSON.stringify(scope);
+    const key=JSON.stringify([scope.id,scope.perspective??null,scope.view,scope.authGeneration]);
     if(this.active?.key===key){
       if(trigger==='mutation')this.active.dirty=true;
       return this.active.promise;
@@ -11,7 +11,7 @@ export class Coordinator{
     if(this.active)this.invalidate();
     if(['foreground','restore','online','recovered'].includes(trigger)){
       if(!this.available())return Promise.resolve(false);
-      if(this.last?.key===key && (this.last.blocked||this.now()<this.last.until))return Promise.resolve(this.last.ok);
+      if(this.last?.key===key && trigger!=='recovered' && (this.last.blocked||this.now()<this.last.until))return Promise.resolve(this.last.ok);
     }
     clearTimeout(this.timer);
     const flight={key,controller:new AbortController()};

@@ -92,6 +92,12 @@ async function syncResponse(url,phase,{signal,attempt}={}){
   const response=await request(url,{signal,headers},{phase,attempt});
   if(response.ok)return response;
   const correlation=responseCorrelation(response);
+  if(response.status===429){
+    const error=new SyncFailure(phase,'network','rate_limited',correlation);
+    const raw=response.headers.get('Retry-After');
+    error.retryAfterSeconds=/^\d+$/.test(raw??'')?Number(raw):Math.max(1,(Date.parse(raw)-Date.now())/1000)||300;
+    throw error;
+  }
   if(response.headers.has('X-Porter-Auth-Outcome'))throw new SyncFailure(phase,'authentication',response.status===429?'auth_rate_limited':'auth_dependency',correlation);
   if(response.status===401)throw new SyncFailure(phase,'authentication','auth_dependency',correlation);
   if(phase==='identity_verification')throw new SyncFailure(phase,'authentication','auth_dependency',correlation);
@@ -276,7 +282,7 @@ async function safe(owner){if(!interactions.owns(owner))return;const generation=
 function hydrationState(phase,nextTrace,error){
   trace=nextTrace;hydratingTrip=trace.context.tripId;hydratingPerspective=trace.context.perspectiveParticipantId;if(interactions.active){deferredHydration={phase,trace:nextTrace,error};status.textContent=phase==='failed'?'Trip preparation failed':phase;return;}deferredHydration=null;root.dataset.surface='preparing';
   root.innerHTML=`<section class="preparing-trip" role="status"><h1>${phase==='failed'?'Trip could not be prepared':'Preparing trip…'}</h1><p>${phase==='failed'?esc(error?.message??'Connect and try again.'):esc(phase)}</p>${phase==='failed'?'<button id="retry-trip">Retry</button><button id="back-trips">Trips</button>':''}</section>`;
-  root.querySelector('#retry-trip')?.addEventListener('click',()=>launch(hydratingTrip,hydratingPerspective));
+  root.querySelector('#retry-trip')?.addEventListener('click',()=>launch(hydratingTrip,hydratingPerspective,true,null,'explicit_retry'));
   root.querySelector('#back-trips')?.addEventListener('click',openLibrary);
 }
 let hydratingTrip=null,hydratingPerspective=null,deferredHydration=null;
@@ -331,7 +337,7 @@ async function executeTrip(tripId,perspective,intentId,signal,attempt){
   const run=await startLocalFirst({store,tripId,perspectiveParticipantId:perspective,api,isCurrent,attempt,signal,beforePacket:()=>replayPending(attempt,isCurrent,tripId),
     onHydration:(...args)=>{if(isCurrent())hydrationState(...args);},
     render:(next,options)=>{if(isCurrent())return render(next,{...options,isCurrent});},canAdopt:()=>!interactions.active,
-    onDeferred:next=>{if(!isCurrent())return false;deferredPacket={tripId:next.trip.id,perspectiveParticipantId:next.perspectiveParticipantId??null,packet:next,synchronized:true};status.textContent='Update ready when you finish';},
+    onDeferred:next=>{if(!isCurrent())return false;deferredPacket={attempt,tripId:next.trip.id,perspectiveParticipantId:next.perspectiveParticipantId??null,packet:next,synchronized:true};status.textContent='Update ready when you finish';},
     trace:new PerformanceTrace({revision:__PORTER_REVISION__,eventLocalSaveMs:lastEventSaveMs,online:navigator.onLine,pwa:matchMedia('(display-mode:standalone)').matches})});
   if(!isCurrent())return false;activeRun=run;
   if(!run.tripId&&attempt.state==='skipped'){if(navigator.onLine)await replayPending(attempt,isCurrent,null);return isCurrent()&&await openLibrary({track:true});}
@@ -371,11 +377,15 @@ async function updateSyncDetails(){
   if(latestAttempt?.state==='running')facts.push('Synchronizing');
   if(latestAttempt?.failure)facts.push(latestAttempt.failure.message);
   if(lastAuthentication?.state==='renewing')facts.push('Recovering session');
+  if(lastAuthentication?.state==='signed_out'||lastAuthentication?.outcome==='authentication_failed')facts.push('Sign in to sync');
   if(deferredPacket?.synchronized)facts.push('Update ready after this interaction');
   details.querySelector('p').textContent=facts.join(' · ');
 }
 details.ontoggle=updateSyncDetails;
-const signalSync=trigger=>launch(undefined,undefined,true,null,trigger);
+const signalSync=trigger=>{
+  if((lastAuthentication?.state==='signed_out'||lastAuthentication?.outcome==='authentication_failed')&&!['manual','signin','startup'].includes(trigger))return Promise.resolve(false);
+  return launch(undefined,undefined,true,null,trigger);
+};
 addEventListener('online',async()=>{if(!handoff)signalSync((await store.pending()).some(r=>r.state!=='conflict')&&!coordinator.last?.blocked?'mutation':'online');});
 document.addEventListener('visibilitychange',()=>{if(!document.hidden&&!handoff)signalSync('foreground');});
 addEventListener('pageshow',event=>{if(event.persisted&&!handoff)signalSync('restore');});

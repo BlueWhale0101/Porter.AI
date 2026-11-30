@@ -14,7 +14,7 @@ Sync details shows connectivity, packet age, last verification time, pending cha
 
 ## Cost, compatibility and rollback
 
-The production JavaScript bundle measured about 74 kB gzip versus 72.12 kB on Increment 3. An unchanged verified ticket costs zero artifact requests. IndexedDB currently reads the Trip artifact set when preparing required artifacts. Changed generations consume additional storage until Trip deletion. Device latency and storage pressure need staging measurements. The existing IndexedDB version, packet format and server infrastructure remain compatible. An older client can read the canonical artifact and packet but cannot enforce the new commit fence. Close older contexts when rolling back. Keep the deterministic operational Knowledge create handler while queued upgraded writes remain. Older ambiguous creates carrying an error are retained for review.
+The production JavaScript bundle measured about 74 kB gzip versus 72.12 kB on Increment 3. An unchanged verified ticket costs zero artifact requests. Preparation looks up each required ticket by its cache key and checks a previous generation if needed. Changed generations consume additional storage until Trip deletion. Device latency and storage pressure need staging measurements. The existing IndexedDB version, packet format and server infrastructure remain compatible. An older client can read the canonical artifact and packet but cannot enforce the new commit fence. Close older contexts when rolling back. Keep the deterministic operational Knowledge create handler while queued upgraded writes remain. Older ambiguous creates carrying an error are retained for review.
 
 ## Increment 5 physical iPhone checklist
 
