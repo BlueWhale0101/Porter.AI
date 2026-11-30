@@ -23,3 +23,37 @@ test('separate connections reject a late candidate and reuse verified bytes',asy
   finish({...packet,revision:1});assert.equal((await old.sync).error.code,'superseded');
   const repeat=await run(a,async()=>packet);await repeat.sync;assert.equal(downloads,1);assert.equal(repeat.attempt.artifacts.reused,1);
 });
+
+for(const newer of ['failed','abandoned','deleted'])test('earlier verified candidate after newer '+newer,async()=>{
+  globalThis.indexedDB=indexedDB;
+  const db=crypto.randomUUID(),a=new IndexedDbStore(db),b=new IndexedDbStore(db);
+  const packet={packetVersion:1,revision:1,trip:{id:'t'},events:{},current:{},artifactManifest:[]};
+  let start,finish;const pending=new Promise(r=>start=r);
+  const old=await startLocalFirst({store:a,tripId:'t',render:async()=>{},api:{packet:()=>new Promise(r=>{finish=r;start();})}});
+  await pending;
+  if(newer==='failed'){
+    const failed=await startLocalFirst({store:b,tripId:'t',render:async()=>{},api:{packet:async()=>{throw Error('offline');}}});
+    assert.equal((await failed.sync).ok,false);
+  }else await b.reserveSync('t');
+  if(newer==='deleted')await b.removeTrip('t');
+  finish(packet);assert.equal((await old.sync).ok,newer!=='deleted');
+  assert.equal(Boolean(await b.getPacket('t')),newer!=='deleted');
+});
+
+test('all triggers respect a rate limit and one automatic retry resumes queued work',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  let now=1000,calls=0;
+  const c=new Coordinator(async()=>++calls===1?{ok:false,failure:{status:429,retryAfterSeconds:15}}:{ok:true},()=>true,()=>now);
+  await c.request({},'manual');
+  for(const trigger of ['manual','mutation','foreground','online','restore','recovered'])assert.equal(await c.request({},trigger),false);
+  assert.equal(calls,1);now+=15000;t.mock.timers.tick(15000);await c.active.promise;
+  assert.equal(calls,2);await c.request({},'foreground');assert.equal(calls,2);
+  await c.request({},'manual');assert.equal(calls,3);
+});
+test('Retry-After accepts HTTP dates and integer seconds and bounds malformed input',async()=>{
+  const {retryAfterSeconds}=await import('../client/sync-coordinator.js');
+  const now=Date.UTC(2030,0,1);
+  assert.equal(retryAfterSeconds(new Date(now+600000).toUTCString(),now),600);
+  assert.equal(retryAfterSeconds('900',now),900);
+  for(const value of [null,'','-1','2.5','n/a'])assert.equal(retryAfterSeconds(value,now),300);
+});

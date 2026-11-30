@@ -1,4 +1,4 @@
-import {Coordinator} from './sync-coordinator.js';
+import {Coordinator,retryAfterSeconds} from './sync-coordinator.js';
 import { retireParkingReceipts } from './journey-receipts.js';
 import { correlationId, responseCorrelation, SyncFailure, transportFailure } from './sync-failure.js';
 import { withoutDeletedEvents } from './deleted-events.js';
@@ -32,7 +32,7 @@ const store=fixture?.store??new IndexedDbStore(), root=document.querySelector('#
 let activeRun, packet, viewPacket, trace, deferredPacket=null, door={eventId:null,index:0}, surface='journey', perspectiveParticipantId=null;
 let calendarMode='week',calendarWeek=null,calendarTrip=null;
 let latestAttempt=null,lastAuthentication=null,lastRequestError=null,swError=null,updates=null,lastEventSaveMs=null;
-let authGeneration=0;
+let authGeneration=0,pendingIdentity=null;
 let handoff=null,handoffHistory=[],authHistory=[];
 function transitionAuthentication(){
   if(handoff){
@@ -40,7 +40,7 @@ function transitionAuthentication(){
     handoffHistory=[...handoffHistory.slice(-7),entry];
     lastAuthentication={...lastAuthentication,handoff:entry,handoffHistory};
   }
-  coordinator.invalidate();
+  pendingIdentity=null;coordinator.invalidate();
   authGeneration++;
   handoff=null;
   request.reset();
@@ -65,14 +65,28 @@ async function signInSync(release){
   mark('credentials_accepted');
   handoff=Promise.resolve().then(async()=>{
     await release();if(!current())return;
-    await knowledgeUI.signedIn();if(!current())return;
-    mark('identity_verified');mark('sync_started');
+    pendingIdentity={intentId,mark,current,verified:false};
     const ok=await launch(undefined,undefined,true,intentId,'signin');
-    if(current())mark(ok?'sync_completed':'sync_failed');
+    if(current())mark(ok?'sync_completed':coordinator.rateUntil>Date.now()?'sync_deferred':'sync_failed');
   }).catch(error=>{if(!current())return;mark(handoffHistory.at(-1)?.stage==='credentials_accepted'?'identity_failed':'sync_failed');throw error;}).finally(()=>{if(current())handoff=null;});
   return handoff;
 }
 const request=sessionFetch({
+  fetcher:async(url,options)=>{
+    const now=Date.now();
+    const until=Math.max(coordinator.rateUntil??0,await store.rateDeadline?.()??0);
+    if(until>now){
+      coordinator.rateUntil=until;
+      return new Response(null,{status:429,headers:{'Retry-After':String(Math.ceil((until-now)/1000))}});
+    }
+    const response=await fetch(url,options);
+    if(response.status===429){
+      const deadline=Date.now()+1000*retryAfterSeconds(response.headers.get('Retry-After'));
+      coordinator.rateUntil=Math.max(coordinator.rateUntil??0,deadline);
+      await store.updateSetting?.('syncRateLimit',previous=>Math.max(previous??0,deadline));
+    }
+    return response;
+  },
   onAuthentication:noteAuthentication,
   onAuthenticationRequired:()=>{document.querySelector('#account').textContent='Sign in';},
 });
@@ -95,7 +109,7 @@ async function syncResponse(url,phase,{signal,attempt}={}){
   if(response.status===429){
     const error=new SyncFailure(phase,'network','rate_limited',correlation);
     const raw=response.headers.get('Retry-After');
-    error.retryAfterSeconds=/^\d+$/.test(raw??'')?Number(raw):Math.max(1,(Date.parse(raw)-Date.now())/1000)||300;
+    error.retryAfterSeconds=retryAfterSeconds(raw);
     throw error;
   }
   if(response.headers.has('X-Porter-Auth-Outcome'))throw new SyncFailure(phase,'authentication',response.status===429?'auth_rate_limited':'auth_dependency',correlation);
@@ -300,6 +314,13 @@ const coordinator=new Coordinator(async(scope,trigger,signal,retry)=>{
   Object.assign(attempt,{trigger,retry,startedAt:new Date().toISOString(),tripId:scope.id,perspective:scope.perspective});
   let ok=false;
   try{
+    const identity=pendingIdentity;
+    if(identity&&!identity.verified){
+      attempt.intentId=identity.intentId;attempt.phase='identity_verification';
+      await knowledgeUI.signedIn();
+      if(signal.aborted||!identity.current())return {ok:false};
+      identity.mark('identity_verified');identity.mark('sync_started');identity.verified=true;
+    }
     if(scope.view==='trip')ok=(await executeTrip(scope.id,scope.perspective,scope.intentId,signal,attempt))!==false;
     else{
       if(scope.view==='knowledge'&&navigator.onLine&&trigger==='manual')await knowledgeUI.signedIn();
@@ -314,6 +335,12 @@ const coordinator=new Coordinator(async(scope,trigger,signal,retry)=>{
     if(signal.aborted)attempt.state='cancelled';else if(attempt.state==='running')attempt.state=ok?'succeeded':'failed';
     saveAttempt(attempt);updateSyncDetails();
   }
+  const remaining=Math.ceil(((coordinator.rateUntil??0)-Date.now())/1000);
+  if(!signal.aborted&&pendingIdentity?.current()&&remaining<=0){
+    if(!handoff)pendingIdentity.mark(ok&&!attempt.pendingAfterReplay?'sync_completed':'sync_failed');
+    pendingIdentity=null;
+  }
+  if(remaining>0)return {ok:false,failure:{status:429,retryAfterSeconds:remaining}};
   return {ok:ok&&!signal.aborted&&!attempt.pendingAfterReplay,failure:attempt.failure??(attempt.pendingAfterReplay?{category:'network'}:null)};
 },()=>navigator.onLine&&!document.hidden);
 async function executeTrip(tripId,perspective,intentId,signal,attempt){
@@ -373,6 +400,7 @@ async function updateSyncDetails(){
   const cached=hydratingTrip?await store.getPacket(hydratingTrip,hydratingPerspective):null;
   const facts=[navigator.onLine?'Online':'Offline',cached?.meta.lastVerifiedSync?'Verified '+new Date(cached.meta.lastVerifiedSync).toLocaleString():'No verified sync yet'];
   if(cached?.packet.generatedAt)facts.push('Source age '+Math.max(0,Math.floor((Date.now()-Date.parse(cached.packet.generatedAt))/60000))+' min');
+  if(coordinator.rateUntil>Date.now())facts.push('Sync deferred until '+new Date(coordinator.rateUntil).toLocaleTimeString());
   facts.push((await store.pending()).length+' pending changes');
   if(latestAttempt?.state==='running')facts.push('Synchronizing');
   if(latestAttempt?.failure)facts.push(latestAttempt.failure.message);
