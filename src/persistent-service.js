@@ -6,6 +6,12 @@ import { buildTripPacket } from './projection.js';
 import { exportTrip, exportEvent, exportKnowledge } from './export.js';
 import { NotFoundError, OwnershipError } from './repository.js';
 
+function mutationKey(ownerId,tripId,mutationId){
+      if(typeof mutationId!=='string'||mutationId.length>128)throw new TypeError('Invalid mutation ID');
+      const h=createHash('sha256').update(JSON.stringify([ownerId,tripId,mutationId])).digest('hex');
+      return `${h.slice(0,8)}-${h.slice(8,12)}-5${h.slice(13,16)}-a${h.slice(17,20)}-${h.slice(20,32)}`;
+}
+
 /** Async semantic service used by production/MCP; repository owns persistence details. */
 export class PersistentPorterService {
   constructor(repository, ownerId, artifactStorage=null) { this.repository=repository; this.ownerId=ownerId; this.artifactStorage=artifactStorage; }
@@ -17,9 +23,7 @@ export class PersistentPorterService {
     await this.getTrip(tripId);await this.#assertParent(tripId,input.parentEventId);
     const event=newEvent(input,tripId);
     if(mutationId){
-      if(typeof mutationId!=='string'||mutationId.length>128)throw new TypeError('Invalid mutation ID');
-      const h=createHash('sha256').update(JSON.stringify([this.ownerId,tripId,mutationId])).digest('hex');
-      event.id=`${h.slice(0,8)}-${h.slice(8,12)}-5${h.slice(13,16)}-a${h.slice(17,20)}-${h.slice(20,32)}`;
+      event.id=mutationKey(this.ownerId,tripId,mutationId);
       try{return await this.getEvent(event.id);}catch(error){if(!(error instanceof NotFoundError))throw error;}
     }
     await this.#assertKnowledgeReferences(event);
@@ -30,12 +34,18 @@ export class PersistentPorterService {
   async getEvent(id) { const item=await this.repository.getEvent(id); await this.getTrip(item.tripId); return item; }
   async updateEvent(id,patch,expectedRevision) { const current=await this.getEvent(id); await this.#assertParent(current.tripId,patch.parentEventId,current.id); const event=revise(current,patch,expectedRevision); await this.#assertKnowledgeReferences(event); this.#assertArtifactReferences(event); return this.repository.updateEvent(event,expectedRevision); }
   // Existing client/MCP calls retain their Trip context. New domain callers need no Trip.
-  async createKnowledge(tripId,input) {
+  async createKnowledge(tripId,input,mutationId=null) {
     if(typeof tripId==='object'){input=tripId;tripId=null;}
     if(tripId)await this.getTrip(tripId);
     if((input.relatedEventIds??[]).length&&!tripId)throw new TypeError('Global Knowledge references are edited on Events');
     for(const id of input.relatedEventIds??[]){const e=await this.getEvent(id);if(e.tripId!==tripId)throw new TypeError('Legacy references must belong to the context Trip');}
-    return this.repository.insertKnowledge(newKnowledge(input,this.ownerId,tripId));
+    const item=newKnowledge(input,this.ownerId,tripId);
+    if(!mutationId)return this.repository.insertKnowledge(item);
+    item.id=mutationKey(this.ownerId,tripId,mutationId);
+    try{return await this.getKnowledge(item.id);}catch(error){if(!(error instanceof NotFoundError))throw error;}
+    try{return await this.repository.insertKnowledge(item);}catch(error){
+      try{return await this.getKnowledge(item.id);}catch{throw error;}
+    }
   }
   async captureGlobalKnowledge(input) {return this.repository.mutateGlobalKnowledge(this.ownerId,knowledgeMutation(input,{create:true}),true);}
   async editGlobalKnowledge(input) {return this.repository.mutateGlobalKnowledge(this.ownerId,knowledgeMutation(input),false);}
