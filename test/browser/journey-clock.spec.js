@@ -30,6 +30,8 @@ for (const legacy of [false,true]) {
     });
     if(browserName==='chromium') await context.setOffline(true);
     else await request.post('/__test/connectivity',{data:{apiAvailable:false}});
+    // Isolate offline projection from Increment 4's online restoration policy.
+    await page.addInitScript(()=>Object.defineProperty(navigator,'onLine',{configurable:true,get:()=>false}));
     await page.clock.install({time:new Date('2030-12-10T19:05:00Z')});
     await page.reload();
     const section = name => page.locator('#journey-sections section').filter({has:page.getByRole('heading',{name,exact:true})});

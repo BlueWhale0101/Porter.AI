@@ -249,7 +249,7 @@ function savedNotice(record){
 }
 async function submitMutation(mutation,before=null){
   if(['createEvent','updateEvent'].includes(mutation.operation)){
-    const record=await recordEvent(store,mutation,before);await adoptMutation(packet,true);savedNotice(record);return;
+    const record=await recordEvent(store,mutation,before);await adoptMutation(packet,true);savedNotice(record);if(navigator.onLine)syncEvents();return;
   }
   return submitOtherMutation(mutation);
 }
@@ -334,7 +334,7 @@ async function executeTrip(tripId,perspective,intentId,signal,attempt){
     return false;
   }
   hydratingTrip=tripId;hydratingPerspective=perspective;
-  const run=await startLocalFirst({store,tripId,perspectiveParticipantId:perspective,api,isCurrent,attempt,signal,beforePacket:()=>replayPending(attempt,isCurrent,tripId),
+  const run=await startLocalFirst({store,tripId,perspectiveParticipantId:perspective,api,isCurrent,attempt,signal,beforePacket:()=>{if(!navigator.onLine)throw new SyncFailure('trip_retrieval','network','network_error');return replayPending(attempt,isCurrent,tripId);},
     onHydration:(...args)=>{if(isCurrent())hydrationState(...args);},
     render:(next,options)=>{if(isCurrent())return render(next,{...options,isCurrent});},canAdopt:()=>!interactions.active,
     onDeferred:next=>{if(!isCurrent())return false;deferredPacket={attempt,tripId:next.trip.id,perspectiveParticipantId:next.perspectiveParticipantId??null,packet:next,synchronized:true};status.textContent='Update ready when you finish';},
