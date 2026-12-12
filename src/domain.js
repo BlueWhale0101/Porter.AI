@@ -2,6 +2,7 @@ import { normalizeTags,validatePlanning,validateEndDate,knowledgeReferences } fr
 import { randomUUID } from 'node:crypto';
 import { validateTemporal } from './temporal.js';
 import { validateEventVisual } from './event-visual.js';
+import { ticketDetailsSchema } from './ticket-details.js';
 
 export const TRIP_LIFECYCLES = new Set(['draft', 'upcoming', 'active', 'archived']);
 export const EVENT_COMMITMENTS = new Set(['optional', 'planned', 'confirmed', 'completed', 'cancelled']);
@@ -38,6 +39,7 @@ export function validateArtifact(artifact) {
   if (typeof artifact.offlineRequired !== 'boolean') throw new TypeError('Artifact offlineRequired must be boolean');
   for (const field of ['participantIds','satisfiesAdmissionIds']) if (artifact[field] != null && (!Array.isArray(artifact[field]) || artifact[field].some(x=>typeof x !== 'string' || !x))) throw new TypeError(`Artifact ${field} must be string IDs`);
   for (const field of ['sourceUrl','appUrl']) if (artifact[field] != null && (typeof artifact[field] !== 'string' || !artifact[field].trim())) throw new TypeError(`Artifact ${field} must be a non-empty URL/reference`);
+  if (artifact.ticketDetails != null) ticketDetailsSchema.parse(artifact.ticketDetails);
   if (artifact.code != null) validateArtifactCode(artifact.code);
 }
 export function validateArtifactCode(code) {

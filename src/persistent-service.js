@@ -80,13 +80,13 @@ export class PersistentPorterService {
   async getKnowledge(id) { const item=await this.repository.getKnowledge(id); if(item.ownerId!==this.ownerId)throw new NotFoundError('Knowledge',id); return item; }
   async updateKnowledge(id,patch,expectedRevision) { const current=await this.getKnowledge(id); if('relatedEventIds' in patch){if(!current.tripId)throw new TypeError('Global Knowledge references are edited on Events');for(const id of patch.relatedEventIds){const event=await this.getEvent(id);if(event.tripId!==current.tripId&&!current.relatedEventIds.includes(id))throw new TypeError('Legacy references must belong to the context Trip');}} return this.repository.updateKnowledge(revise(current,patch,expectedRevision),expectedRevision,{referencesChanged:Object.hasOwn(patch,'relatedEventIds')}); }
   async attachArtifactMetadata(eventId,artifact,expectedRevision) { const event=await this.getEvent(eventId); validateArtifact(artifact); return this.updateEvent(eventId,{artifacts:[...event.artifacts,artifact]},expectedRevision); }
-  async storeArtifact(eventId,{id,filename,data,contentType,role,participantIds=[],satisfiesAdmissionIds=[],offlineRequired,version,sourceUrl,materializeExisting=false},expectedRevision) {
+  async storeArtifact(eventId,{id,filename,data,contentType,role,participantIds=[],satisfiesAdmissionIds=[],offlineRequired,version,sourceUrl,ticketDetails,materializeExisting=false},expectedRevision) {
     if(!this.artifactStorage)throw new BackendError('Artifact storage is not configured');
     if(!/^[A-Za-z0-9_-]{1,128}$/.test(id??''))throw new TypeError('Artifact ID must be a safe path segment');
     const event=await this.getEvent(eventId),existing=event.artifacts.find(a=>a.id===id);
     if(existing&&(!materializeExisting||existing.storageRef.provider==='supabase-storage'))throw new TypeError('Artifact ID already stored; only external metadata may be materialized');
     const checksum=createHash('sha256').update(data).digest('hex');
-    const metadata={id,role,participantIds,satisfiesAdmissionIds,mediaType:contentType,offlineRequired,version:version??checksum,checksum,...(sourceUrl?{sourceUrl}:{})};
+    const metadata={id,role,participantIds,satisfiesAdmissionIds,mediaType:contentType,offlineRequired,version:version??checksum,checksum,...(sourceUrl?{sourceUrl}:{}),...(ticketDetails?{ticketDetails}:{})};
     validateArtifact({...metadata,storageRef:{provider:'pending-upload'}});
     const storageRef=await this.artifactStorage.put({tripId:event.tripId,eventId,artifactId:id,filename,data,contentType});
     try{return await this.updateEvent(eventId,{artifacts:existing?event.artifacts.map(a=>a.id===id?{...a,...metadata,storageRef}:a):[...event.artifacts,{...metadata,storageRef}]},expectedRevision);}

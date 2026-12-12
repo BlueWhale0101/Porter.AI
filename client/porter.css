@@ -122,3 +122,12 @@ button,a,input,select,textarea,summary,[role="button"]{touch-action:manipulation
 .event.next .stamp{top:-46px}
 .masthead #sync-details{grid-column:1/-1;font-size:.8rem}
 #sync-details summary{width:fit-content;cursor:pointer}
+
+#door .ticket-details{border-top:1px solid var(--rule);margin-top:12px;padding-top:10px;overflow-wrap:anywhere}
+#door .ticket-details p,#door .ticket-details ul,#door .ticket-details dl{margin:0}
+#door .ticket-details ul{list-style:none;padding:0}
+#door .ticket-details li+li{margin-top:4px}
+#door .ticket-details dl{margin-top:8px}
+#door .ticket-details dl div{display:grid;grid-template-columns:7em 1fr;gap:8px}
+#door .ticket-details dt{font-weight:600}
+#door .ticket-details dd{margin:0}
