@@ -47,13 +47,47 @@ host.post('/__test/knowledge-ui',async(_req,res)=>{
  res.json({tripId:trip.id,englandId:england.id,knowledgeId:idea.id});
 });
 host.post('/__test/knowledge-edit',async(req,res)=>{const k=await service.getKnowledge(req.body.id);res.json(await service.updateKnowledge(k.id,{title:'Changed on another device',content:'Server notes'},k.revision));});
-host.post('/__test/ingest',async(_req,res)=>{
+host.post('/__test/ingest',async(req,res)=>{
  const blobs=new Map();service.artifactStorage={bucket:'porter-artifacts',async put({tripId,eventId,artifactId,data}){const key=`${tripId}/${eventId}/${artifactId}/original`;if(blobs.has(key))throw Error('exists');blobs.set(key,Buffer.from(data));return {provider:'supabase-storage',bucket:this.bucket,key};},async get(ref){return new Blob([blobs.get(ref.key)]);},async delete(ref){blobs.delete(ref.key);}};
- const target=await service.createTrip({title:'Disposable original-image tickets',participants:[{id:'wes',name:'Wes'},{id:'skye',name:'Skye'},{id:'tor',name:'Tor'}],lifecycle:'active'});
- let ticket=await service.createEvent(target.id,{title:'Synthetic Candide admission — INVALID',temporal:{start:'2030-12-10T19:00:00Z',startTimezone:'UTC'},booking:{expectedAdmissions:['wes','skye','tor'].map(id=>({id:'seat-'+id,participantId:id}))}});
- const mcp=createPorterMcpServer(service),client=new Client({name:'production-ingestion-regression',version:'1'}),[a,b]=InMemoryTransport.createLinkedPair();await mcp.connect(a);await client.connect(b);const hashes=[];
- try{for(const id of ['wes','skye','tor']){ticket=await service.attachArtifactMetadata(ticket.id,{id:'qr-'+id,role:'ticket',mediaType:'image/png',version:'external',offlineRequired:true,participantIds:[id],satisfiesAdmissionIds:['seat-'+id],storageRef:{provider:'external-url',url:'https://tickets.invalid/'+id}},ticket.revision);const bytes=await QRCode.toBuffer('INVALID SYNTHETIC ADMISSION '+id);hashes.push(createHash('sha256').update(bytes).digest('hex'));const result=await client.callTool({name:'store_artifact',arguments:{eventId:ticket.id,artifact:{id:'qr-'+id},expectedRevision:ticket.revision,staticArtifact:true,source:{base64:bytes.toString('base64'),mediaType:'image/png'}}});if(result.isError)throw Error(result.content[0].text);ticket=JSON.parse(result.content[0].text);}}
- finally{await client.close();await mcp.close();}
+ const people=[{id:'a',name:'Alex'},{id:'b',name:'Blair'},{id:'c',name:'Casey'}];
+ const generalAdmission=req.body.mode==='general';
+ const partial=req.body.mode==='partial';
+ const shared=req.body.mode==='shared'||partial;
+ const unknown=req.body.mode==='unknown';
+ const participants=(generalAdmission||unknown)?people.slice(0,1):people;
+ const target=await service.createTrip({title:'Disposable original-image tickets',participants,lifecycle:'active'});
+ let ticket=await service.createEvent(target.id,{
+   title:'Synthetic opera admission',temporal:{start:'2030-12-10T19:00:00Z',startTimezone:'UTC'},
+   spatial:{location:{name:'Example Opera House'}},
+   booking:{expectedAdmissions:participants.map(({id})=>({id:'admission-'+id,participantId:id}))},
+ });
+ const mcp=createPorterMcpServer(service),client=new Client({name:'production-ingestion-regression',version:'1'}),[a,b]=InMemoryTransport.createLinkedPair();await mcp.connect(a);await client.connect(b);
+ const hashes=[];
+ try {
+   for (const [index,{id}] of (shared?participants.slice(0,1):participants).entries()) {
+     const admitted=shared?participants:[{id}];
+     const metadata={
+       id:'qr-'+id,role:'ticket',mediaType:'image/png',version:'external',offlineRequired:true,
+       participantIds:admitted.map(person=>person.id),
+       satisfiesAdmissionIds:admitted.map(person=>'admission-'+person.id),
+       storageRef:{provider:'external-url',url:'https://tickets.invalid/'+id},
+     };
+     const seats=admitted.map((person,offset)=>({
+       admissionId:'admission-'+person.id,section:'Orchestra',level:'Main',row:'B',seat:String(11+index+offset),
+     })).filter(assignment=>!partial||assignment.admissionId==='admission-c');
+     const ticketDetails=generalAdmission?{generalAdmission:true}:{seats,confirmationReference:'EXAMPLE-35'};
+     // Exercise both carrying forward attached metadata and submitting new details at ingestion.
+     ticket=await service.attachArtifactMetadata(ticket.id,{...metadata,...(index===1?{ticketDetails}:{})},ticket.revision);
+     const bytes=await QRCode.toBuffer('INVALID SYNTHETIC ADMISSION '+id);
+     hashes.push(createHash('sha256').update(bytes).digest('hex'));
+     const result=await client.callTool({name:'store_artifact',arguments:{
+       eventId:ticket.id,artifact:{id:metadata.id,...(index===1||unknown?{}:{ticketDetails})},
+       expectedRevision:ticket.revision,staticArtifact:true,source:{base64:bytes.toString('base64'),mediaType:'image/png'},
+     }});
+     if(result.isError)throw Error(result.content[0].text);
+     ticket=JSON.parse(result.content[0].text);
+   }
+ } finally {await client.close();await mcp.close();}
  res.json({tripId:target.id,eventId:ticket.id,hashes,artifacts:ticket.artifacts});
 });
 host.post('/__test/knowledge-foundation',async(_req,res)=>{

@@ -19,11 +19,22 @@ Resolve the owned Event and current revision from `get_trip_context`. Supply:
     "role": "ticket",
     "participantIds": ["wes"],
     "satisfiesAdmissionIds": ["seat-a"],
-    "offlineRequired": true
+    "offlineRequired": true,
+    "ticketDetails": {
+      "seats": [{"admissionId": "seat-a", "level": "Orchestra", "row": "B", "seat": "12"}],
+      "confirmationReference": "EXAMPLE-35"
+    }
   },
   "source": {"url": "https://authoritative.example/original-qr.png"}
 }
 ```
+
+Capture seating and confirmation details from the ticket or booking source.
+Use one seat record per represented ticket. Include an admission ID only for a
+known match, and use `generalAdmission: true` in place of seats for explicitly
+general-admission artifacts. Capture venue and performance time on the Event.
+Existing artifacts can carry optional details through the normal revision-checked
+Event update while keeping their original storage reference.
 
 Alternatively supply `source.base64` containing the exact original bytes, and
 `source.mediaType` (`image/png`, `image/jpeg`, `application/pdf`), optionally

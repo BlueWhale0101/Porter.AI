@@ -78,6 +78,17 @@ Maximum decoded size is 5 MiB; accepted formats are PNG, JPEG and PDF. Confirm
 `staticArtifact: true` only when the credential is genuinely static. Preserve
 participant/seat/admission mappings and use the existing artifact ID to
 materialize previously attached external metadata; do not create duplicate tickets.
+When capturing a ticket, read the authoritative ticket and booking confirmation for
+assigned seating. Supply `artifact.ticketDetails.seats` with one record per
+ticket represented by the artifact. Include the printed `section`, `level`,
+`row` and `seat` as strings wherever present. Set `admissionId` only when you
+can match that seat to an admission in `satisfiesAdmissionIds`. For explicitly
+general-admission artifacts, use `ticketDetails.generalAdmission: true`.
+Capture a printed `ticketDetails.confirmationReference` when applicable and
+record known venue and performance time in the Event's `spatial.location` and
+`temporal` fields. Omit unknown details. Use the same shape when attaching
+metadata for an external ticket.
+
 Read the current Event revision first. Owned originals cannot be overwritten.
 Never reconstruct, redraw, screenshot or regenerate a QR code when authoritative
 original bytes are available. If you cannot obtain those bytes, say so and ask
