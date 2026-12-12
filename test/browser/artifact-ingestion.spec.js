@@ -1,6 +1,6 @@
 import { test,expect } from '@playwright/test';
 
-for (const mode of ['reserved','shared','general','unknown']) {
+for (const mode of ['reserved','shared','partial','general','unknown']) {
  test(`MCP ${mode} ticket details and original images survive a phone reload and open in Door`,async({page,request,context,browserName})=>{
    await page.addInitScript(()=>{
      const create=URL.createObjectURL.bind(URL);
@@ -42,7 +42,7 @@ for (const mode of ['reserved','shared','general','unknown']) {
        const bytes=await window.ticketBlobs.get(e.src).arrayBuffer();
        return [...new Uint8Array(await crypto.subtle.digest('SHA-256',bytes))].map(x=>x.toString(16).padStart(2,'0')).join('');
      });
-     expect(hash).toBe(data.hashes[mode==='shared'?0:i]);
+     expect(hash).toBe(data.hashes[mode==='shared'||mode==='partial'?0:i]);
      await expect.poll(()=>img.evaluate(e=>e.complete&&e.naturalWidth>0)).toBe(true);
      await expect(details).toContainText('Example Opera House');
      await expect(details).toContainText('Dec 10, 2030');
@@ -58,8 +58,8 @@ for (const mode of ['reserved','shared','general','unknown']) {
        const names=['Alex','Blair','Casey'];
        await expect(door).toContainText(`${i+1} of 3 · ${names[i]}`);
        await expect(details).toContainText('EXAMPLE-35');
-       await expect(details.getByRole('listitem')).toHaveText(mode==='shared'
-         ?names.map((name,index)=>`${name} · ${seat(11+index)}`):[seat(11+i)]);
+       const assignments=mode==='shared'?names.map((name,index)=>`${name} · ${seat(11+index)}`):[seat(11+i)];
+       await expect(details.getByRole('listitem')).toHaveText(mode==='partial'?[`Casey · ${seat(13)}`]:assignments);
      }
      if(i<count-1)await door.locator('#next').tap();
    }

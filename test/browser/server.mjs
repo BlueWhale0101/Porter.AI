@@ -51,7 +51,8 @@ host.post('/__test/ingest',async(req,res)=>{
  const blobs=new Map();service.artifactStorage={bucket:'porter-artifacts',async put({tripId,eventId,artifactId,data}){const key=`${tripId}/${eventId}/${artifactId}/original`;if(blobs.has(key))throw Error('exists');blobs.set(key,Buffer.from(data));return {provider:'supabase-storage',bucket:this.bucket,key};},async get(ref){return new Blob([blobs.get(ref.key)]);},async delete(ref){blobs.delete(ref.key);}};
  const people=[{id:'a',name:'Alex'},{id:'b',name:'Blair'},{id:'c',name:'Casey'}];
  const generalAdmission=req.body.mode==='general';
- const shared=req.body.mode==='shared';
+ const partial=req.body.mode==='partial';
+ const shared=req.body.mode==='shared'||partial;
  const unknown=req.body.mode==='unknown';
  const participants=(generalAdmission||unknown)?people.slice(0,1):people;
  const target=await service.createTrip({title:'Disposable original-image tickets',participants,lifecycle:'active'});
@@ -73,7 +74,7 @@ host.post('/__test/ingest',async(req,res)=>{
      };
      const seats=admitted.map((person,offset)=>({
        admissionId:'admission-'+person.id,section:'Orchestra',level:'Main',row:'B',seat:String(11+index+offset),
-     }));
+     })).filter(assignment=>!partial||assignment.admissionId==='admission-c');
      const ticketDetails=generalAdmission?{generalAdmission:true}:{seats,confirmationReference:'EXAMPLE-35'};
      // Exercise both carrying forward attached metadata and submitting new details at ingestion.
      ticket=await service.attachArtifactMetadata(ticket.id,{...metadata,...(index===1?{ticketDetails}:{})},ticket.revision);

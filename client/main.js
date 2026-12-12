@@ -277,7 +277,7 @@ function ticketDetailsMarkup(entry,event,entries) {
     const text=[['Section',assignment.section],['Level',assignment.level],['Row',assignment.row],['Seat',assignment.seat]]
       .filter(([,value])=>value).map(([label,value])=>label+' '+value).join(' · ');
     const mapped=entries.find(ticket=>ticket.id===assignment.admissionId);
-    return `<li>${mapped&&details.seats.length>1?`<strong>${esc(mapped.label)}</strong> · `:''}${esc(text)}</li>`;
+    return `<li>${mapped&&(entry.sharedTicket||mapped!==entry||details.seats.length>1)?`<strong>${esc(mapped.label)}</strong> · `:''}${esc(text)}</li>`;
   });
   const seating=seats?.length?`<ul>${seats.join('')}</ul>`:`<p>${details.generalAdmission?'General admission':'Seat assignment unavailable'}</p>`;
   const location=event.spatial?.location;
